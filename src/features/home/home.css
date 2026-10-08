@@ -1,0 +1,109 @@
+.home {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.home h1 {
+  margin: 0;
+  font-size: 2.6rem;
+  line-height: 1.1;
+}
+
+.home-loading {
+  font-size: 1.4rem;
+}
+
+.home-streak {
+  margin: 0;
+  font-size: 1.35rem;
+  font-weight: 800;
+}
+
+.home-level p {
+  margin: 0 0 0.4rem;
+}
+
+.home-bar {
+  height: 18px;
+  border-radius: 999px;
+  background: var(--brand-soft);
+  overflow: hidden;
+}
+
+.home-bar span {
+  display: block;
+  height: 100%;
+  background: var(--brand);
+  border-radius: inherit;
+}
+
+.home-tiles {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1rem;
+}
+
+.home-tile {
+  min-height: 180px;
+  border-radius: 28px;
+  padding: 1.1rem 1.2rem;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 0.15rem;
+  font-size: 1.7rem;
+  font-weight: 800;
+  line-height: 1.15;
+  box-shadow: var(--shadow);
+  color: var(--ink);
+}
+
+.home-tile small {
+  font-size: 1rem;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+
+.home-emoji {
+  font-size: 2.4rem;
+  line-height: 1;
+  margin-bottom: auto;
+}
+
+.home-tile[data-tile='Warm up'] {
+  background: #ffe08a;
+}
+
+.home-tile[data-tile='Note game'] {
+  background: #b7ebc6;
+}
+
+.home-tile[data-tile="Today's song"] {
+  background: #d4c4f5;
+}
+
+.home-tile[data-tile='Review'] {
+  background: #ffc2d1;
+}
+
+.home-tile:hover {
+  transform: translateY(-2px);
+}
+
+.home-tile:focus-visible {
+  outline: 3px solid var(--ink);
+  outline-offset: 3px;
+}
+
+@media (max-width: 700px) {
+  .home-tiles {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .home-tile:hover {
+    transform: none;
+  }
+}
