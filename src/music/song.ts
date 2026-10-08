@@ -36,6 +36,8 @@ export interface Song {
   key: KeySignature
   timeSignature: readonly [beats: number, beatValue: number]
   tempoBpm: number
+  /** Quarter-note beats in the opening partial measure; the last measure is short by the same amount. */
+  pickupBeats?: number
   measures: Measure[]
   /** Skills the song needs. A song unlocks once every skill is unlocked. */
   skills: SkillId[]
