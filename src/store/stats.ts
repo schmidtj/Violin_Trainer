@@ -135,9 +135,11 @@ function trendOf(ordered: readonly SongAttempt[]): AccuracyTrend {
   return 'flat'
 }
 
+/** Whole-song attempts only, so a single practiced measure can't stand in for the song's score. */
 export function songStats(attempts: readonly SongAttempt[]): SongStat {
-  if (attempts.length === 0) return { attempts: 0, best: null, recent: null, trend: 'none' }
-  const ordered = chronological(attempts)
+  const whole = attempts.filter((attempt) => !attempt.measures)
+  if (whole.length === 0) return { attempts: 0, best: null, recent: null, trend: 'none' }
+  const ordered = chronological(whole)
   return {
     attempts: ordered.length,
     best: Math.max(...ordered.map((attempt) => attempt.accuracy)),

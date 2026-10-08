@@ -92,7 +92,7 @@ export interface AttemptSummary {
 
 const TUNING_TENDENCY_CENTS = 10
 
-function starsFor(score: number): AttemptSummary['stars'] {
+export function starsFor(score: number): AttemptSummary['stars'] {
   if (score >= 0.9) return 3
   if (score >= 0.7) return 2
   if (score >= 0.4) return 1

@@ -48,7 +48,7 @@ function songsInPlay(given: readonly Song[], stored: readonly Song[]): Song[] {
 function recentAttempts(attempts: readonly SongAttempt[], songId: SongId): SongAttempt[] {
   return attempts
     .map((attempt, index) => ({ attempt, index }))
-    .filter((row) => row.attempt.songId === songId)
+    .filter((row) => row.attempt.songId === songId && !row.attempt.measures)
     .sort((a, b) => b.attempt.startedAt - a.attempt.startedAt || b.index - a.index)
     .slice(0, SONG_ATTEMPTS)
     .map((row) => row.attempt)

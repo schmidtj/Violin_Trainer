@@ -27,7 +27,8 @@ export function Staff({
     const draw = () => {
       const style = getComputedStyle(frameEl)
       const padX = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0)
-      const width = Math.floor(frameEl.clientWidth - padX) || 720
+      const inner = Math.floor(frameEl.clientWidth - padX)
+      const width = inner > 0 ? inner : 720
       if (width === lastWidth && hostEl.querySelector('svg')) return
       lastWidth = width
       drawStaff(hostEl, { song, measureRange, currentIndex, verdicts, showFingerings, showNoteNames }, width)
