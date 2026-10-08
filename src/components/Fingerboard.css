@@ -1,0 +1,120 @@
+.vl-fingerboard {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  user-select: none;
+}
+
+.scroll-outer {
+  fill: #3a2a22;
+}
+
+.scroll-eye {
+  fill: #f3e2cf;
+}
+
+.neck,
+.board {
+  fill: #e3b888;
+  stroke: #8a5a32;
+  stroke-width: 3;
+}
+
+.nut {
+  fill: #2b2140;
+}
+
+.string {
+  stroke: #fffaf3;
+  stroke-linecap: round;
+}
+
+.tape {
+  stroke: #fffef8;
+  stroke-width: 8;
+  stroke-linecap: round;
+}
+
+.string-name,
+.pitch-name {
+  fill: var(--ink);
+  font-weight: 800;
+  text-anchor: middle;
+}
+
+.string-name {
+  font-size: 20px;
+}
+
+.pitch-name {
+  font-size: 13px;
+}
+
+.spot {
+  cursor: pointer;
+}
+
+.spot.is-dim {
+  opacity: 0.28;
+  cursor: default;
+}
+
+.spot-hit {
+  fill: transparent;
+  pointer-events: all;
+}
+
+.spot-dot {
+  stroke-width: 3;
+}
+
+.spot-idle {
+  fill: #fff;
+  stroke: var(--ink);
+}
+
+.tone-target {
+  fill: var(--brand);
+  stroke: #fff;
+}
+
+.tone-played {
+  fill: #2f6fbe;
+  stroke: #fff;
+}
+
+.tone-good {
+  fill: var(--good);
+  stroke: #fff;
+}
+
+.tone-oops {
+  fill: var(--oops);
+  stroke: #fff;
+}
+
+.tone-hint {
+  fill: var(--brand-soft);
+  stroke: var(--brand);
+  stroke-width: 4;
+}
+
+.spot-label {
+  fill: #fff;
+  font-size: 18px;
+  font-weight: 800;
+  text-anchor: middle;
+  dominant-baseline: central;
+}
+
+.spot-label.is-ink {
+  fill: var(--ink);
+}
+
+.vl-fingerboard-lg .spot-label {
+  font-size: 22px;
+}
+
+.vl-fingerboard-lg .pitch-name {
+  font-size: 15px;
+}

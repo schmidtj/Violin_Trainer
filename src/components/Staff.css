@@ -1,0 +1,22 @@
+.vl-staff {
+  overflow: auto;
+  max-height: 70vh;
+  background: var(--surface);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 0.35rem 0.4rem 0.2rem;
+}
+
+.vl-staff-score {
+  min-height: 8rem;
+}
+
+.vl-staff [data-playable] {
+  cursor: pointer;
+}
+
+.vl-staff-error {
+  margin: 0.6rem;
+  color: var(--oops);
+  font-weight: 700;
+}

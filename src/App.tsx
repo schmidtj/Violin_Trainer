@@ -1,4 +1,5 @@
 import { BrowserRouter, NavLink, Route, Routes } from 'react-router-dom'
+import ComponentGallery from './components/ComponentGallery'
 import DashboardPage from './features/dashboard/DashboardPage'
 import ExplorerPage from './features/explorer/ExplorerPage'
 import GamesPage from './features/games/GamesPage'
@@ -30,6 +31,7 @@ export default function App() {
           <Route path="/songs" element={<SongListPage />} />
           <Route path="/songs/:songId" element={<PracticePage />} />
           <Route path="/parent/*" element={<DashboardPage />} />
+          {import.meta.env.DEV && <Route path="/dev" element={<ComponentGallery />} />}
         </Routes>
       </main>
     </BrowserRouter>

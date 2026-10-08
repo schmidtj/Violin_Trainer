@@ -1,0 +1,67 @@
+.vl-meter {
+  background: var(--surface);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 0.9rem 1rem 0.7rem;
+  min-width: 16rem;
+}
+
+.meter-track {
+  position: relative;
+  height: 2rem;
+  border-radius: 999px;
+  background: #efeaf6;
+  overflow: hidden;
+}
+
+.meter-zone {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: var(--good-soft);
+  border-left: 3px solid var(--good);
+  border-right: 3px solid var(--good);
+}
+
+.meter-needle {
+  position: absolute;
+  top: 0.2rem;
+  bottom: 0.2rem;
+  width: 0.7rem;
+  margin-left: -0.35rem;
+  border-radius: 999px;
+  background: var(--ink);
+  transition: left 180ms ease-out;
+}
+
+.meter-needle.is-idle {
+  opacity: 0.35;
+  background: var(--muted);
+}
+
+.meter-good .meter-needle {
+  background: var(--good);
+}
+
+.meter-off .meter-needle {
+  background: var(--warn);
+}
+
+.meter-words {
+  margin: 0.55rem 0 0;
+  text-align: center;
+  font-size: 1.35rem;
+  font-weight: 800;
+}
+
+.meter-good .meter-words {
+  color: var(--good);
+}
+
+.meter-off .meter-words {
+  color: var(--warn);
+}
+
+.meter-idle .meter-words {
+  color: var(--muted);
+}
