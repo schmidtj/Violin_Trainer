@@ -1,0 +1,177 @@
+.game-screen,
+.game-picker-page {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.game-screen h1,
+.game-picker-page h1 {
+  margin: 0.2rem 0 0;
+  text-align: center;
+}
+
+.picker-intro,
+.prompt,
+.hint-line,
+.progress,
+.streak,
+.tune-hint,
+.game-wait {
+  margin: 0;
+  text-align: center;
+}
+
+.hint-line,
+.progress,
+.tune-hint {
+  color: var(--muted);
+}
+
+.streak {
+  font-weight: 800;
+  color: var(--brand);
+}
+
+.back-link {
+  align-self: flex-start;
+  font-weight: 800;
+  color: var(--brand);
+}
+
+.back-link:focus-visible,
+.game-card:focus-visible,
+.letter-pad button:focus-visible,
+.accidental-row button:focus-visible,
+.next-button:focus-visible {
+  outline: 3px solid var(--brand);
+  outline-offset: 3px;
+}
+
+.game-picker {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 1rem;
+}
+
+.game-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  min-height: 190px;
+  padding: 1.4rem;
+  background: var(--surface);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+
+.game-card h2 {
+  margin: 0;
+  font-size: 1.55rem;
+}
+
+.game-card p {
+  margin: 0;
+}
+
+.game-card p:not(.know-count) {
+  color: var(--muted);
+}
+
+.know-count {
+  margin-top: auto;
+  font-weight: 800;
+  color: var(--brand);
+}
+
+.game-card:hover {
+  transform: translateY(-2px);
+}
+
+.play-field,
+.game-done,
+.game-empty,
+.answer-block {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.note-stage {
+  max-width: 100%;
+  line-height: 0;
+}
+
+.glow-good {
+  filter: drop-shadow(0 0 12px var(--good));
+  border-radius: var(--radius);
+}
+
+.cheer,
+.almost {
+  margin: 0;
+  font-size: 1.7rem;
+  font-weight: 800;
+  text-align: center;
+}
+
+.cheer {
+  color: var(--good);
+}
+
+.letter-pad,
+.accidental-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  justify-content: center;
+}
+
+.letter-pad button,
+.accidental-row button {
+  min-width: 4.2rem;
+  min-height: 4.2rem;
+  padding: 0.2rem;
+  font-size: 1.8rem;
+  background: var(--surface);
+  color: var(--ink);
+  border: 3px solid var(--brand-soft);
+}
+
+.accidental-row button[aria-pressed='true'] {
+  background: var(--brand);
+  color: white;
+  border-color: var(--brand);
+}
+
+.next-button {
+  min-width: 8rem;
+  font-size: 1.25rem;
+}
+
+.stars {
+  margin: 0;
+  font-size: 3rem;
+  letter-spacing: 0.15rem;
+}
+
+.practice-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  justify-content: center;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.practice-list li {
+  background: var(--warn-soft);
+  border-radius: 999px;
+  padding: 0.35rem 0.9rem;
+  font-weight: 800;
+}
