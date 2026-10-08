@@ -5,6 +5,7 @@
   box-shadow: var(--shadow);
   border: 4px solid transparent;
   line-height: 0;
+  max-width: 100%;
 }
 
 .vl-flashcard[data-verdict='correct'] {
@@ -19,4 +20,6 @@
 
 .vl-flashcard svg {
   display: block;
+  max-width: 100%;
+  height: auto;
 }

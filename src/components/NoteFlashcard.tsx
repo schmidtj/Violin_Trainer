@@ -40,7 +40,7 @@ function drawCard(host: HTMLDivElement, props: NoteFlashcardProps): void {
   }
 
   const voice = new Voice('4/4').setMode(Voice.Mode.SOFT).addTickables([note])
-  if (props.keySignature) Accidental.applyAccidentals([voice], props.keySignature)
+  Accidental.applyAccidentals([voice], props.keySignature ?? 'C')
   new Formatter().joinVoices([voice]).formatToStave([voice], stave)
   stave.draw()
   voice.draw(ctx, stave)

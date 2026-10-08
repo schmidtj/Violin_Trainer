@@ -22,7 +22,7 @@ export interface FlashcardMetrics {
   bottomLine: number
 }
 
-export function flashcardMetrics(staveWidth = 250): FlashcardMetrics {
+export function flashcardMetrics(staveWidth = 150): FlashcardMetrics {
   const side = Math.max(ABOVE_SPACES, BELOW_SPACES) * SPACING
   const staveX = 12
   const staveY = side - HEADROOM * SPACING
