@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef } from 'react'
 import { Accidental, Formatter, Renderer, Stave, StaveNote, Voice } from 'vexflow'
 import type { SpelledPitch } from '../music/pitch'
+import { flashcardMetrics } from './flashcard-layout'
 import { themeColor, vexKey } from './notation'
 import './NoteFlashcard.css'
 
@@ -10,18 +11,15 @@ export interface NoteFlashcardProps {
   verdict?: 'correct' | 'wrong'
 }
 
-const SCALE = 2
-const UNSCALED_W = 280
-const UNSCALED_H = 132
-
 function drawCard(host: HTMLDivElement, props: NoteFlashcardProps): void {
   host.replaceChildren()
+  const metrics = flashcardMetrics()
   const renderer = new Renderer(host, Renderer.Backends.SVG)
-  renderer.resize(UNSCALED_W * SCALE, UNSCALED_H * SCALE)
+  renderer.resize(metrics.logicalWidth * metrics.scale, metrics.logicalHeight * metrics.scale)
   const ctx = renderer.getContext()
-  ctx.scale(SCALE, SCALE)
+  ctx.scale(metrics.scale, metrics.scale)
 
-  const stave = new Stave(10, 50, UNSCALED_W - 20)
+  const stave = new Stave(metrics.staveX, metrics.staveY, metrics.staveWidth)
   stave.addClef('treble')
   if (props.keySignature) stave.addKeySignature(props.keySignature)
   stave.setContext(ctx)

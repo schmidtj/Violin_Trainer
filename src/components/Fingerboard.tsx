@@ -16,23 +16,40 @@ export interface FingerMark {
 export interface FingerboardProps {
   marks?: FingerMark[]
   showNoteNames?: boolean
+  /** Draw low 1 and high 3 even when no mark lands on them. */
+  showAllSpots?: boolean
   enabledSpots?: (string: ViolinString, spot: SpotId) => boolean
   onSpotClick?: (placement: Placement) => void
   size?: 'md' | 'lg'
 }
 
+const EXTRA_SPOTS: readonly SpotId[] = ['low1', 'high3']
+
 function markKey(string: ViolinString, spot: SpotId): string {
   return `${string}:${spot}`
+}
+
+/** Short mark text stays in the dot. Longer text becomes a tag so it cannot spill out. */
+function dotCaption(finger: number, label: string | undefined): { inside: string; tag?: string } {
+  if (label != null && label.length > 2) return { inside: String(finger), tag: label }
+  if (label != null && label.length > 0) return { inside: label }
+  return { inside: String(finger) }
+}
+
+function tagWidth(text: string): number {
+  return Math.ceil(text.length * 6.6 + 12)
 }
 
 export function Fingerboard({
   marks = [],
   showNoteNames = false,
+  showAllSpots = false,
   enabledSpots,
   onSpotClick,
   size = 'lg',
 }: FingerboardProps) {
-  const layout = layoutFingerboard(size)
+  const reveal = marks.map((mark) => mark.spot).filter((spot) => EXTRA_SPOTS.includes(spot))
+  const layout = layoutFingerboard(size, { showAllSpots, reveal })
   const markBySpot = new Map(marks.map((mark) => [markKey(mark.string, mark.spot), mark]))
   const { scroll, nut, board } = layout
 
@@ -74,7 +91,12 @@ export function Fingerboard({
         const enabled = enabledSpots ? enabledSpots(laid.string, laid.spot.id) : true
         const placement: Placement = { string: laid.string, spot: laid.spot }
         const letter = noteName(spell(placementMidi(placement)))
-        const label = mark?.label ?? String(laid.spot.finger)
+        const caption = dotCaption(laid.spot.finger, mark?.label)
+        const onFill = mark != null && mark.tone !== 'hint'
+        const tagW = caption.tag ? tagWidth(caption.tag) : 0
+        const tagRight = laid.x + layout.dotRadius + 5 + tagW
+        const tagX = tagRight > layout.width - 8 ? laid.x - layout.dotRadius - 5 - tagW : laid.x + layout.dotRadius + 5
+        const tagH = 20
         const activate = () => {
           if (enabled) onSpotClick?.(placement)
         }
@@ -93,7 +115,7 @@ export function Fingerboard({
               activate()
             }}
           >
-            <circle className="spot-hit" cx={laid.x} cy={laid.y} r={Math.max(layout.dotRadius + 6, 24)} />
+            <circle className="spot-hit" cx={laid.x} cy={laid.y} r={layout.dotRadius + 2} />
             <circle
               className={mark ? `spot-dot tone-${mark.tone}` : 'spot-dot spot-idle'}
               cx={laid.x}
@@ -101,16 +123,24 @@ export function Fingerboard({
               r={layout.dotRadius}
             />
             <text
-              className={mark && mark.tone !== 'hint' ? 'spot-label' : 'spot-label is-ink'}
+              className={['spot-label', onFill ? '' : 'is-ink', showNoteNames ? 'is-stacked' : ''].filter(Boolean).join(' ')}
               x={laid.x}
-              y={laid.y}
+              y={showNoteNames ? laid.y - 7 : laid.y}
             >
-              {label}
+              {caption.inside}
             </text>
             {showNoteNames ? (
-              <text className="pitch-name" x={laid.x} y={laid.y + layout.dotRadius + 16}>
+              <text className={onFill ? 'pitch-name on-fill' : 'pitch-name'} x={laid.x} y={laid.y + 9}>
                 {letter}
               </text>
+            ) : null}
+            {caption.tag && mark ? (
+              <g className={`spot-tag tag-${mark.tone}`}>
+                <rect className="spot-tag-bg" x={tagX} y={laid.y - tagH / 2} width={tagW} height={tagH} rx={10} />
+                <text className="spot-tag-text" x={tagX + tagW / 2} y={laid.y}>
+                  {caption.tag}
+                </text>
+              </g>
             ) : null}
           </g>
         )

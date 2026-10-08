@@ -25,11 +25,12 @@ export function Staff({
     if (!frameEl || !hostEl) return
     let lastWidth = -1
     const draw = () => {
-      const width = frameEl.clientWidth || 720
-      const snapped = Math.max(360, Math.round(width / 8) * 8)
-      if (snapped === lastWidth && hostEl.querySelector('svg')) return
-      lastWidth = snapped
-      drawStaff(hostEl, { song, measureRange, currentIndex, verdicts, showFingerings, showNoteNames }, snapped)
+      const style = getComputedStyle(frameEl)
+      const padX = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0)
+      const width = Math.floor(frameEl.clientWidth - padX) || 720
+      if (width === lastWidth && hostEl.querySelector('svg')) return
+      lastWidth = width
+      drawStaff(hostEl, { song, measureRange, currentIndex, verdicts, showFingerings, showNoteNames }, width)
     }
     draw()
     if (typeof ResizeObserver === 'undefined') return

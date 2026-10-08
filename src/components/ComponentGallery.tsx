@@ -66,6 +66,8 @@ export default function ComponentGallery() {
           <NoteFlashcard pitch={parsePitch('C#5')} keySignature="A" />
           <NoteFlashcard pitch={parsePitch('A4')} keySignature="A" verdict="correct" />
           <NoteFlashcard pitch={parsePitch('B4')} verdict="wrong" />
+          <NoteFlashcard pitch={parsePitch('G3')} />
+          <NoteFlashcard pitch={parsePitch('B5')} />
         </div>
       </section>
 

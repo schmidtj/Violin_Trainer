@@ -47,7 +47,12 @@
 }
 
 .pitch-name {
-  font-size: 13px;
+  font-size: 11px;
+  dominant-baseline: central;
+}
+
+.pitch-name.on-fill {
+  fill: #fff;
 }
 
 .spot {
@@ -111,10 +116,52 @@
   fill: var(--ink);
 }
 
+.spot-label.is-stacked {
+  font-size: 15px;
+}
+
 .vl-fingerboard-lg .spot-label {
   font-size: 22px;
 }
 
+.vl-fingerboard-lg .spot-label.is-stacked {
+  font-size: 18px;
+}
+
 .vl-fingerboard-lg .pitch-name {
-  font-size: 15px;
+  font-size: 12px;
+}
+
+.spot-tag-bg {
+  fill: #fffef8;
+  stroke: var(--ink);
+  stroke-width: 2;
+}
+
+.spot-tag.tag-target .spot-tag-bg {
+  stroke: var(--brand);
+}
+
+.spot-tag.tag-played .spot-tag-bg {
+  stroke: #2f6fbe;
+}
+
+.spot-tag.tag-good .spot-tag-bg {
+  stroke: var(--good);
+}
+
+.spot-tag.tag-oops .spot-tag-bg {
+  stroke: var(--oops);
+}
+
+.spot-tag.tag-hint .spot-tag-bg {
+  stroke: var(--brand);
+}
+
+.spot-tag-text {
+  fill: var(--ink);
+  font-size: 12px;
+  font-weight: 800;
+  text-anchor: middle;
+  dominant-baseline: central;
 }

@@ -9,6 +9,11 @@
 
 .vl-staff-score {
   min-height: 8rem;
+  line-height: 0;
+}
+
+.vl-staff-score svg {
+  display: block;
 }
 
 .vl-staff [data-playable] {

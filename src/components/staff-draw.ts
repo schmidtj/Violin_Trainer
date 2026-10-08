@@ -29,8 +29,13 @@ import {
 } from './notation'
 
 const MARGIN = 8
-const LINE_PITCH = 188
-const STAVE_TOP = 76
+/**
+ * VexFlow's treble clef paints about 11px above the stave origin, and note names
+ * end about 28px below the bottom line. The pitch clears both, and no more.
+ */
+const STAVE_Y = 18
+const LINE_PITCH = 130
+const BELOW_STAFF = 36
 const MEASURE_BASE = 132
 
 interface ThemeColors {
@@ -108,7 +113,7 @@ function lineWidths(measureCount: number, lineIndex: number, unscaledWidth: numb
   const lead = lineIndex === 0 ? 108 : 60
   const natural = Array.from({ length: measureCount }, (_, index) => MEASURE_BASE + (index === 0 ? lead : 0))
   const sum = natural.reduce((total, width) => total + width, 0)
-  const usable = Math.max(unscaledWidth - MARGIN * 2, sum)
+  const usable = Math.max(unscaledWidth - MARGIN * 2, 1)
   return natural.map((width) => (width / sum) * usable)
 }
 
@@ -209,14 +214,11 @@ export function drawStaff(host: HTMLDivElement, input: StaffDrawInput, pixelWidt
     const perLine = measuresPerLine(pixelWidth)
     const sliceCount = range.to - range.from + 1
     const lines = lineMeasureIndexes(sliceCount, perLine)
-    const unscaledContainer = pixelWidth / STAFF_SCALE
-    const widest = Math.max(
-      unscaledContainer,
-      ...lines.map((line, lineIndex) => lineWidths(line.length, lineIndex, 0).reduce((sum, width) => sum + width, 0) + MARGIN * 2),
-    )
-    const pixelHeight = Math.ceil((lines.length * LINE_PITCH + 20) * STAFF_SCALE)
+    const unscaledWidth = pixelWidth / STAFF_SCALE
+    const contentBottom = STAVE_Y + (lines.length - 1) * LINE_PITCH + 80 + BELOW_STAFF
+    const pixelHeight = Math.ceil(contentBottom * STAFF_SCALE)
     const renderer = new Renderer(host, Renderer.Backends.SVG)
-    renderer.resize(Math.ceil(widest * STAFF_SCALE), pixelHeight)
+    renderer.resize(pixelWidth, pixelHeight)
     const ctx = renderer.getContext()
     ctx.scale(STAFF_SCALE, STAFF_SCALE)
 
@@ -226,12 +228,12 @@ export function drawStaff(host: HTMLDivElement, input: StaffDrawInput, pixelWidt
     const groups = Beam.getDefaultBeamGroups(time)
 
     lines.forEach((line, lineIndex) => {
-      const widths = lineWidths(line.length, lineIndex, widest)
+      const widths = lineWidths(line.length, lineIndex, unscaledWidth)
       let x = MARGIN
       line.forEach((sliceIndex, indexOnLine) => {
         const measureIndex = range.from + sliceIndex
         const measure = input.song.measures[measureIndex] ?? []
-        drawMeasure(ctx, measure, measureIndex, x, STAVE_TOP + lineIndex * LINE_PITCH, widths[indexOnLine] ?? MEASURE_BASE, {
+        drawMeasure(ctx, measure, measureIndex, x, STAVE_Y + lineIndex * LINE_PITCH, widths[indexOnLine] ?? MEASURE_BASE, {
           key: input.song.key,
           time,
           groups,
