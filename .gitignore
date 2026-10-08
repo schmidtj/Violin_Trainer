@@ -12,6 +12,10 @@ dist
 dist-ssr
 *.local
 
+# Songs transcribed from her own books, and photos of them; kept out of the repo
+local-songs/
+images/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
