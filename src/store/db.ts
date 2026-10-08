@@ -13,6 +13,8 @@ export interface Profile {
   /** A note within this many cents counts as in tune. */
   centsTolerance: number
   unlockedSkills: SkillId[]
+  /** When true, mastering every unlocked skill unlocks the next one on the path. */
+  autoUnlock: boolean
   /** Songs the teacher assigned, shown first in kid mode. */
   assignedSongIds: SongId[]
   mic: MicSettings
