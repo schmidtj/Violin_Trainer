@@ -112,6 +112,62 @@
   font-weight: 800;
 }
 
+.drill-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.drill-steps li {
+  min-width: 2.6rem;
+  padding: 0.3em 0.7em;
+  border-radius: 999px;
+  border: 2px solid var(--brand-soft);
+  font-weight: 800;
+  text-align: center;
+}
+
+.drill-steps .drill-current {
+  border-color: var(--brand);
+  color: var(--brand);
+}
+
+.drill-steps .drill-good {
+  background: var(--good);
+  border-color: var(--good);
+}
+
+.drill-steps .drill-skipped {
+  background: var(--warn-soft);
+  border-color: var(--warn-soft);
+}
+
+.drill-title {
+  margin: 0;
+  font-size: 1.4rem;
+  font-weight: 800;
+  text-align: center;
+}
+
+.drill-actions {
+  display: flex;
+  gap: 0.6rem;
+}
+
+.drill-done {
+  background: var(--brand-soft);
+  border-radius: var(--radius);
+  padding: 1rem 1.2rem;
+  font-weight: 800;
+}
+
+.drill-done p {
+  margin: 0 0 0.8rem;
+}
+
 .explorer button:focus-visible {
   outline: 3px solid var(--ink);
   outline-offset: 3px;

@@ -9,6 +9,7 @@ import { OPEN_STRING_MIDI, STRINGS, type ViolinString } from '../../music/violin
 import { recordSession } from '../../store/history'
 import { DEFAULT_PROFILE, useProfile } from '../../store/profile'
 import { SimPanel } from '../shared/SimPanel'
+import { FingerDrill } from './FingerDrill'
 import { useNoteInput } from '../shared/useNoteInput'
 import {
   NOTE_LINGER_MS,
@@ -174,7 +175,10 @@ function ExplorerStage({ mode }: { mode: ExplorerMode }) {
 
   const simInput = useMemo(() => ({ simulate: input.simulate }), [input.simulate])
   const outside = shownMidi != null && !inFirstPosition(shownMidi)
-  const prompt = mode === 'tune' ? 'Tap a string. Listen, then play it.' : "Play a note and I'll show you where it lives."
+  const prompt =
+    mode === 'tune'
+      ? 'Tap a string. Listen, then play it open. To practice finger notes, use Check my fingers.'
+      : "Play a note and I'll show you where it lives."
 
   function onStart() {
     void input.start()
@@ -263,7 +267,7 @@ function ExplorerStage({ mode }: { mode: ExplorerMode }) {
 }
 
 export default function ExplorerPage() {
-  const [mode, setMode] = useState<ExplorerMode>('explore')
+  const [mode, setMode] = useState<ExplorerMode | 'fingers'>('explore')
 
   return (
     <section className="explorer">
@@ -275,8 +279,11 @@ export default function ExplorerPage() {
         <button type="button" role="tab" aria-selected={mode === 'tune'} onClick={() => setMode('tune')}>
           Tune my strings
         </button>
+        <button type="button" role="tab" aria-selected={mode === 'fingers'} onClick={() => setMode('fingers')}>
+          Check my fingers
+        </button>
       </div>
-      <ExplorerStage mode={mode} />
+      {mode === 'fingers' ? <FingerDrill /> : <ExplorerStage mode={mode} />}
     </section>
   )
 }

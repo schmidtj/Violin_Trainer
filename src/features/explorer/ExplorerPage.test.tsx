@@ -233,6 +233,35 @@ describe('ExplorerPage', () => {
     expect(playTone).not.toHaveBeenCalled()
   })
 
+  it('plays each finger note on the A string and moves on once she plays it in tune', async () => {
+    await db.profile.put({ ...DEFAULT_PROFILE, unlockedSkills: ['open-a-e', 'a-string-high2'], createdAt: 1 })
+    renderPage()
+    fireEvent.click(screen.getByRole('tab', { name: 'Check my fingers' }))
+    fireEvent.click(screen.getByRole('button', { name: 'A string fingers' }))
+
+    expect(await screen.findByText('Open A string')).toBeInTheDocument()
+    expect(playTone).toHaveBeenLastCalledWith(69, 1.5)
+    expect(screen.getAllByRole('listitem').map((item) => item.textContent)).toEqual(['0', '1', 'High 2', '3', '4'])
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    act(() => {
+      harness.onEvent?.({ type: 'note-end', note: note(midi(69), 3) })
+    })
+    expect(screen.getByText("Yes! That's A.")).toBeInTheDocument()
+
+    act(() => {
+      vi.advanceTimersByTime(1500)
+    })
+    expect(screen.getByText('1st finger on the A string')).toBeInTheDocument()
+    expect(playTone).toHaveBeenLastCalledWith(71, 1.5)
+
+    act(() => {
+      harness.onEvent?.({ type: 'note-end', note: note(midi(70)) })
+    })
+    expect(screen.getByText(/a bit low\. Move your finger up toward the bridge/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'A string, 1' }).querySelector('.tone-target')).toBeInTheDocument()
+  })
+
   it('saves an explore session when she stops after half a minute', async () => {
     const now = vi.spyOn(Date, 'now').mockReturnValue(1_000)
     const view = renderPage()
