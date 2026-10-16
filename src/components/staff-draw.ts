@@ -35,7 +35,7 @@ const MARGIN = 8
  */
 const STAVE_Y = 18
 const LINE_PITCH = 130
-const BELOW_STAFF = 36
+const BELOW_STAFF = 46
 const MEASURE_BASE = 132
 
 interface ThemeColors {

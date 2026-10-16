@@ -18,7 +18,7 @@ import { checkAndApplyUnlocks } from '../../store/progression'
 import { Celebration } from '../shared/Celebration'
 import { SimPanel } from '../shared/SimPanel'
 import { useNoteInput } from '../shared/useNoteInput'
-import { coach, targetPlacement } from './coaching'
+import { coach, targetPlacement, targetWords } from './coaching'
 import {
   attemptFrom,
   initPractice,
@@ -200,14 +200,19 @@ function SongPractice({ song, centsTolerance }: { song: Song; centsTolerance: nu
         : follower.notes[follower.position]?.index
 
   const coaching = coach(song, follower)
-  const demoNote = phase.name === 'demo' && phase.index !== null ? allNotes[phase.index] : undefined
-  const demoSpot = demoNote && targetPlacement(song, demoNote)
+  const activeNote =
+    phase.name === 'demo'
+      ? phase.index !== null
+        ? allNotes[phase.index]
+        : undefined
+      : follower.notes[follower.position]
+  const activeSpot = activeNote && targetPlacement(song, activeNote)
   const marks: FingerMark[] = listening
     ? coaching.marks
     : phase.name === 'idle'
       ? coaching.marks.filter((m) => m.tone === 'target')
-      : demoSpot
-        ? [{ string: demoSpot.string, spot: demoSpot.spot.id, tone: 'target' }]
+      : activeSpot
+        ? [{ string: activeSpot.string, spot: activeSpot.spot.id, tone: 'target' }]
         : []
   const sounding = input.currentNote ?? heldNote
   const expected = follower.sounding ? follower.notes[follower.sounding.index] : follower.notes[follower.position]
@@ -272,76 +277,92 @@ function SongPractice({ song, centsTolerance }: { song: Song; centsTolerance: nu
         </div>
       )}
 
-      <section className="card practice-staff">
-        <Staff
-          song={song}
-          measureRange={measureRange}
-          currentIndex={currentIndex}
-          verdicts={verdicts}
-          showFingerings
-          showNoteNames
-          onNoteClick={(index) => {
-            if (listening) return
-            const note = allNotes[index]
-            if (note) choose({ mode: 'loop', measure: note.measureIndex })
-          }}
-        />
-        {!listening && phase.name !== 'demo' && <p className="practice-tip">Tap a note to practice its measure.</p>}
-      </section>
-
       {phase.name === 'results' ? (
-        <ResultsCard
-          card={phase.card}
-          onAgain={() => listen()}
-          onListen={listenFirst}
-          onPracticeMeasure={(measure) => listen({ mode: 'loop', measure })}
-          onPlayAll={() => listen({ mode: 'play-through' })}
-        />
+        <>
+          <section className="card practice-staff">
+            <Staff
+              song={song}
+              measureRange={measureRange}
+              currentIndex={currentIndex}
+              verdicts={verdicts}
+              showFingerings
+              showNoteNames
+            />
+          </section>
+          <ResultsCard
+            card={phase.card}
+            onAgain={() => listen()}
+            onListen={listenFirst}
+            onPracticeMeasure={(measure) => listen({ mode: 'loop', measure })}
+            onPlayAll={() => listen({ mode: 'play-through' })}
+          />
+        </>
       ) : (
-        <div className="practice-body">
+        <div className="practice-workspace">
+          <div className="practice-main">
+            <section className="card practice-controls">
+              <div className="practice-toolbar">
+                {phase.name === 'demo' ? (
+                  <button
+                    className="practice-go"
+                    onClick={() => {
+                      stopDemo()
+                      go({ type: 'stop' })
+                    }}
+                  >
+                    ⏹ Stop the music
+                  </button>
+                ) : listening ? (
+                  <button className="practice-go is-stop" onClick={endAttempt}>
+                    ⏹ Stop
+                  </button>
+                ) : (
+                  <button className="practice-go" onClick={() => listen()}>
+                    🎻 Start playing
+                  </button>
+                )}
+
+                <div className="practice-listen">
+                  <button className="secondary" onClick={listenFirst} disabled={phase.name === 'demo'}>
+                    👂 Listen first
+                  </button>
+                  <label className="practice-slow">
+                    <input type="checkbox" checked={slow} onChange={(e) => setSlow(e.target.checked)} />
+                    🐌 Slow
+                  </label>
+                </div>
+
+                <ListenStatus phaseName={phase.name} status={status} trouble={phase.name === 'idle' ? phase.trouble : undefined} simulating={simulating} />
+              </div>
+            </section>
+
+            <section className="card practice-staff">
+              <Staff
+                song={song}
+                measureRange={measureRange}
+                currentIndex={currentIndex}
+                verdicts={verdicts}
+                showFingerings
+                showNoteNames
+                onNoteClick={(index) => {
+                  if (listening) return
+                  const note = allNotes[index]
+                  if (note) choose({ mode: 'loop', measure: note.measureIndex })
+                }}
+              />
+              {!listening && phase.name !== 'demo' && <p className="practice-tip">Tap a note to practice its measure.</p>}
+            </section>
+          </div>
+
           <section className="card practice-coach">
+            {activeNote && <p className="practice-target">{targetWords(activeNote, activeSpot)}</p>}
             <Fingerboard marks={marks} showNoteNames size="md" />
+            <TuningMeter cents={liveCents} tolerance={follower.centsTolerance} />
             {listening && coaching.bubble && (
               <p className={`practice-bubble is-${coaching.bubble.tone}`} role="status">
                 {coaching.bubble.text}
               </p>
             )}
-          </section>
-
-          <section className="card practice-controls">
-            {phase.name === 'demo' ? (
-              <button
-                className="practice-go"
-                onClick={() => {
-                  stopDemo()
-                  go({ type: 'stop' })
-                }}
-              >
-                ⏹ Stop the music
-              </button>
-            ) : listening ? (
-              <button className="practice-go is-stop" onClick={endAttempt}>
-                ⏹ Stop
-              </button>
-            ) : (
-              <button className="practice-go" onClick={() => listen()}>
-                🎻 Start playing
-              </button>
-            )}
-
-            <ListenStatus phaseName={phase.name} status={status} trouble={phase.name === 'idle' ? phase.trouble : undefined} simulating={simulating} />
-
-            <div className="practice-listen">
-              <button className="secondary" onClick={listenFirst} disabled={phase.name === 'demo'}>
-                👂 Listen first
-              </button>
-              <label className="practice-slow">
-                <input type="checkbox" checked={slow} onChange={(e) => setSlow(e.target.checked)} />
-                🐌 Slow
-              </label>
-            </div>
-
-            <TuningMeter cents={liveCents} tolerance={follower.centsTolerance} />
           </section>
         </div>
       )}

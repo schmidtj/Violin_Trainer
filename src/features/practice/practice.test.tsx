@@ -84,12 +84,14 @@ describe('PracticePage', () => {
   it('moves the highlight along as she plays the right notes', async () => {
     const { container } = await openTwinkle()
     expect(paintOf(container, 0)).toBe('current')
+    expect(screen.getByText('A — open A string')).toBeInTheDocument()
     await startPlaying()
 
     play('A', 'A')
     expect(paintOf(container, 0)).toBe('correct')
     expect(paintOf(container, 1)).toBe('correct')
     expect(paintOf(container, 2)).toBe('current')
+    expect(screen.getByText('E — open E string')).toBeInTheDocument()
   })
 
   it('waits on a wrong note and says where the right one is', async () => {
@@ -132,7 +134,8 @@ describe('PracticePage', () => {
     play('A', 'A', 'E', 'E', 'G', 'F#', 'E', 'D', 'D', 'C#', 'C#', 'B', 'B', 'A')
     fireEvent.click(screen.getByRole('button', { name: '⏹ Stop' }))
 
-    expect(await screen.findByRole('heading', { name: "Great job! Measure 2 was tricky. Let's play it slowly 3 times." })).toBeInTheDocument()
+    const results = await screen.findByRole('heading', { name: "Great job! Measure 2 was tricky. Let's play it slowly 3 times." })
+    expect(results).toBeInTheDocument()
     expect(screen.getByRole('img', { name: '3 of 3 stars' })).toBeInTheDocument()
 
     await waitFor(async () => expect(await db.songAttempts.count()).toBe(1))

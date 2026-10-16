@@ -1,5 +1,6 @@
 import type { FingerMark } from '../../components/Fingerboard'
 import { tuningHint, wrongNoteHint, type TuningTendency } from '../../music/feedback'
+import { noteName } from '../../music/pitch'
 import type { FollowerState } from '../../music/scoreFollower'
 import type { PlayableNote, Song } from '../../music/song'
 import { FINGER_SPOTS, primaryPlacement, type Placement, type SpotId } from '../../music/violin'
@@ -51,6 +52,14 @@ const SPOT_WORDS: Record<Exclude<SpotId, 'open'>, string> = {
   '3': '3rd finger',
   high3: 'high 3rd finger',
   '4': '4th finger',
+}
+
+/** Short phrase naming the note and where to put the finger. */
+export function targetWords(note: PlayableNote, placement: Placement | undefined): string {
+  const name = noteName(note.pitch)
+  if (!placement) return `Play ${name}`
+  if (placement.spot.id === 'open') return `${name} — open ${placement.string} string`
+  return `${name} — ${SPOT_WORDS[placement.spot.id]} on the ${placement.string} string`
 }
 
 export function tendencyWords(t: TuningTendency): string {
