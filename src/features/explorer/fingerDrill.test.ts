@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { DetectedNote } from '../../audio/types'
 import { midi, midiToHz } from '../../music/pitch'
 import { FINGER_SPOTS, type Placement } from '../../music/violin'
-import { drillSpots, judgeFingerNote, spotTitle } from './fingerDrill'
+import { drillSpots, judgeFingerNote, spotTitle } from './fingerDrillLogic'
 
 const spot = (id: string) => FINGER_SPOTS.find((s) => s.id === id)!
 const HIGH2_ON_A: Placement = { string: 'A', spot: spot('high2') }

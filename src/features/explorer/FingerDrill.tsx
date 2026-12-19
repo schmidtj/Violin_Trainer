@@ -10,7 +10,7 @@ import { recordSession } from '../../store/history'
 import { DEFAULT_PROFILE, useProfile } from '../../store/profile'
 import { SimPanel } from '../shared/SimPanel'
 import { useNoteInput } from '../shared/useNoteInput'
-import { drillSpots, judgeFingerNote, spotTitle } from './fingerDrill'
+import { drillSpots, judgeFingerNote, spotTitle } from './fingerDrillLogic'
 import { shouldRecordSession, spellingFor } from './view'
 
 const REFERENCE_TONE_SECONDS = 1.5
