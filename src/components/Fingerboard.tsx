@@ -67,24 +67,46 @@ export function Fingerboard({
       <rect className="neck" x={scroll.cx - 10} y={scroll.cy} width={20} height={nut.y - scroll.cy} rx={6} />
       <rect className="board" x={board.x} y={board.y} width={board.width} height={board.height} rx={board.rx} />
       <rect className="nut" x={nut.x} y={nut.y} width={nut.width} height={nut.height} rx={4} />
-      {layout.strings.map((string) => (
-        <line
-          key={string.id}
-          className="string"
-          x1={string.x}
-          y1={string.y1}
-          x2={string.x}
-          y2={string.y2}
-          strokeWidth={string.width}
-        />
-      ))}
       {layout.tapes.map((tape) => (
         <line key={tape.spot} className="tape" x1={tape.x1} y1={tape.y} x2={tape.x2} y2={tape.y} />
       ))}
       {layout.strings.map((string) => (
-        <text key={`${string.id}-name`} className="string-name" x={string.x} y={layout.nameY}>
-          {string.id}
-        </text>
+        <g key={string.id} data-string={string.id}>
+          <line
+            className="string-edge"
+            x1={string.x}
+            y1={string.y1}
+            x2={string.x}
+            y2={string.y2}
+            strokeWidth={string.width + 3}
+          />
+          <line
+            className={`string string-${string.id.toLowerCase()}`}
+            data-string={string.id}
+            x1={string.x}
+            y1={string.y1}
+            x2={string.x}
+            y2={string.y2}
+            strokeWidth={string.width + 1}
+          />
+        </g>
+      ))}
+      {layout.strings.map((string) => (
+        <g key={`${string.id}-name`} data-string={string.id}>
+          <circle
+            className={`string-badge string-${string.id.toLowerCase()}`}
+            cx={string.x}
+            cy={layout.nameY}
+            r={size === 'lg' ? 14 : 11}
+          />
+          <text
+            className={`string-name string-name-${string.id.toLowerCase()}`}
+            x={string.x}
+            y={layout.nameY}
+          >
+            {string.id}
+          </text>
+        </g>
       ))}
       {layout.spots.map((laid) => {
         const mark = markBySpot.get(markKey(laid.string, laid.spot.id))
@@ -117,7 +139,7 @@ export function Fingerboard({
           >
             <circle className="spot-hit" cx={laid.x} cy={laid.y} r={layout.dotRadius + 2} />
             <circle
-              className={mark ? `spot-dot tone-${mark.tone}` : 'spot-dot spot-idle'}
+              className={mark ? `spot-dot tone-${mark.tone}` : `spot-dot spot-idle spot-string-${laid.string.toLowerCase()}`}
               cx={laid.x}
               cy={laid.y}
               r={layout.dotRadius}

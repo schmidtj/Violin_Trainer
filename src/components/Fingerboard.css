@@ -24,15 +24,53 @@
   fill: #2b2140;
 }
 
-.string {
-  stroke: #fffaf3;
+.string-edge {
+  stroke: rgb(43 33 64 / 45%);
   stroke-linecap: round;
+}
+
+.string {
+  stroke-linecap: round;
+}
+
+.string.string-g {
+  stroke: var(--string-g);
+}
+
+.string.string-d {
+  stroke: var(--string-d);
+}
+
+.string.string-a {
+  stroke: var(--string-a);
+}
+
+.string.string-e {
+  stroke: var(--string-e);
 }
 
 .tape {
   stroke: #fffef8;
   stroke-width: 8;
   stroke-linecap: round;
+}
+
+.string-badge.string-g {
+  fill: var(--string-g);
+}
+
+.string-badge.string-d {
+  fill: var(--string-d);
+  stroke: var(--string-d-edge);
+  stroke-width: 2;
+}
+
+.string-badge.string-a {
+  fill: var(--string-a);
+}
+
+.string-badge.string-e {
+  fill: var(--string-e);
 }
 
 .string-name,
@@ -43,7 +81,17 @@
 }
 
 .string-name {
-  font-size: 20px;
+  fill: #fff;
+  font-size: 17px;
+  dominant-baseline: central;
+}
+
+.vl-fingerboard-md .string-name {
+  font-size: 14px;
+}
+
+.string-name.string-name-d {
+  fill: var(--ink);
 }
 
 .pitch-name {
@@ -76,6 +124,22 @@
 .spot-idle {
   fill: #fff;
   stroke: var(--ink);
+}
+
+.spot-idle.spot-string-g {
+  stroke: var(--string-g);
+}
+
+.spot-idle.spot-string-d {
+  stroke: var(--string-d-edge);
+}
+
+.spot-idle.spot-string-a {
+  stroke: var(--string-a);
+}
+
+.spot-idle.spot-string-e {
+  stroke: var(--string-e);
 }
 
 .tone-target {

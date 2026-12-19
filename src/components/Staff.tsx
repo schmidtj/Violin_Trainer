@@ -10,6 +10,7 @@ export interface StaffProps extends StaffDrawInput {
 export function Staff({
   song,
   measureRange,
+  noteRange,
   currentIndex,
   verdicts,
   showFingerings,
@@ -31,14 +32,14 @@ export function Staff({
       const width = inner > 0 ? inner : 720
       if (width === lastWidth && hostEl.querySelector('svg')) return
       lastWidth = width
-      drawStaff(hostEl, { song, measureRange, currentIndex, verdicts, showFingerings, showNoteNames }, width)
+      drawStaff(hostEl, { song, measureRange, noteRange, currentIndex, verdicts, showFingerings, showNoteNames }, width)
     }
     draw()
     if (typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(draw)
     observer.observe(frameEl)
     return () => observer.disconnect()
-  }, [song, measureRange, currentIndex, verdicts, showFingerings, showNoteNames])
+  }, [song, measureRange, noteRange, currentIndex, verdicts, showFingerings, showNoteNames])
 
   return (
     <div

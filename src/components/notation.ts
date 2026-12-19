@@ -1,7 +1,7 @@
 import { midiOf, type SpelledPitch } from '../music/pitch'
 import type { NoteVerdict } from '../music/results'
 import type { Measure, Song, SongNote } from '../music/song'
-import { FINGER_SPOTS, primaryPlacement } from '../music/violin'
+import { FINGER_SPOTS, primaryPlacement, type ViolinString } from '../music/violin'
 
 /** Larger than VexFlow's default so a child can read the staff on a laptop. */
 export const STAFF_SCALE = 1.6
@@ -19,10 +19,23 @@ export const THEME_FALLBACK = {
 
 export type ThemeName = keyof typeof THEME_FALLBACK
 
+export const STRING_COLOR_FALLBACK: Record<ViolinString, string> = {
+  G: '#1d64d8',
+  D: '#f5c400',
+  A: '#18181b',
+  E: '#168a44',
+}
+
 /** Reads a theme variable off the page, with the palette from index.css as fallback. */
 export function themeColor(host: HTMLElement, name: ThemeName): string {
   const value = getComputedStyle(host).getPropertyValue(`--${name}`).trim()
   return value || THEME_FALLBACK[name]
+}
+
+/** Reads the color-coded string color off the page, with the palette from index.css as fallback. */
+export function stringColor(host: HTMLElement, string: ViolinString): string {
+  const value = getComputedStyle(host).getPropertyValue(`--string-${string.toLowerCase()}`).trim()
+  return value || STRING_COLOR_FALLBACK[string]
 }
 
 /** VexFlow key string, for example `c#/5` or `bb/3`. */
@@ -63,27 +76,42 @@ export function playableIndexGrid(measures: readonly Measure[]): (number | null)
   return measures.map((measure) => measure.map((note) => (note.pitch ? next++ : null)))
 }
 
-/** Finger number printed above a note. Open strings are 0. Rests and unplayable pitches return undefined. */
-export function fingeringNumber(note: SongNote): number | undefined {
-  if (!note.pitch) return undefined
-  if (note.fingering) {
-    return FINGER_SPOTS.find((spot) => spot.id === note.fingering?.spot)?.finger
-  }
-  return primaryPlacement(midiOf(note.pitch))?.spot.finger
+export interface NoteFingering {
+  string: ViolinString
+  finger: number
 }
 
-export type NotePaint = 'plain' | 'current' | NoteVerdict
+/** String and finger number printed above a note. Open strings are 0. Rests and unplayable pitches return undefined. */
+export function noteFingering(note: SongNote): NoteFingering | undefined {
+  if (!note.pitch) return undefined
+  if (note.fingering) {
+    const finger = FINGER_SPOTS.find((spot) => spot.id === note.fingering?.spot)?.finger
+    return finger == null ? undefined : { string: note.fingering.string, finger }
+  }
+  const placement = primaryPlacement(midiOf(note.pitch))
+  return placement ? { string: placement.string, finger: placement.spot.finger } : undefined
+}
+
+/** Finger number printed above a note. Open strings are 0. Rests and unplayable pitches return undefined. */
+export function fingeringNumber(note: SongNote): number | undefined {
+  return noteFingering(note)?.finger
+}
+
+export type NotePaint = 'plain' | 'current' | 'outside' | NoteVerdict
 
 /**
  * The current note stays brand purple even when it also has a verdict,
  * so the place to play does not disappear under a result color.
+ * Notes outside an active `noteRange` render muted so mid-measure section boundaries stay clear.
  */
 export function notePaint(
   playableIndex: number | null,
   currentIndex: number | undefined,
   verdicts: Partial<Record<number, NoteVerdict>> | undefined,
+  noteRange?: readonly [number, number],
 ): NotePaint {
   if (playableIndex == null) return 'plain'
+  if (noteRange && (playableIndex < noteRange[0] || playableIndex > noteRange[1])) return 'outside'
   if (playableIndex === currentIndex) return 'current'
   return verdicts?.[playableIndex] ?? 'plain'
 }
@@ -93,6 +121,8 @@ export type StaffSong = Pick<Song, 'key' | 'timeSignature' | 'measures'>
 export interface StaffDrawInput {
   song: StaffSong
   measureRange?: readonly [number, number]
+  /** Optional inclusive playable-note index range; notes outside it render dimmed without labels. */
+  noteRange?: readonly [number, number]
   currentIndex?: number
   verdicts?: Partial<Record<number, NoteVerdict>>
   showFingerings?: boolean

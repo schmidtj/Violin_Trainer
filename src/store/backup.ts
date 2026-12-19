@@ -11,6 +11,7 @@ import {
   type PracticeSession,
   type Profile,
   type SongAttempt,
+  type SongProgress,
   type ViolinDb,
 } from './db'
 import { profileWithDefaults } from './profile'
@@ -24,6 +25,7 @@ export interface BackupFile {
   sessions: PracticeSession[]
   songAttempts: SongAttempt[]
   userSongs: Song[]
+  songProgress?: SongProgress[]
 }
 
 const CARD_MODES = new Set<string>(['name', 'find', 'play'])
@@ -232,6 +234,25 @@ function parseSong(value: unknown): Song {
   return song
 }
 
+function parseSongProgress(value: unknown): SongProgress {
+  if (!isRecord(value)) invalid('songProgress')
+  const stageIndex = finiteNumber(value.stageIndex, 'songProgress.stageIndex')
+  const sectionIndex = finiteNumber(value.sectionIndex, 'songProgress.sectionIndex')
+  const repsDone = finiteNumber(value.repsDone, 'songProgress.repsDone')
+  if (!Number.isInteger(stageIndex) || stageIndex < 0) invalid('songProgress.stageIndex')
+  if (!Number.isInteger(sectionIndex) || sectionIndex < 0) invalid('songProgress.sectionIndex')
+  if (!Number.isInteger(repsDone) || repsDone < 0) invalid('songProgress.repsDone')
+  return {
+    songId: parseSongId(value.songId, 'songProgress.songId'),
+    structureKey: text(value.structureKey, 'songProgress.structureKey'),
+    stageIndex,
+    sectionIndex,
+    repsDone,
+    completed: flag(value.completed, 'songProgress.completed'),
+    updatedAt: finiteNumber(value.updatedAt, 'songProgress.updatedAt'),
+  }
+}
+
 function parseBackup(json: string): BackupFile {
   let raw: unknown
   try {
@@ -247,16 +268,18 @@ function parseBackup(json: string): BackupFile {
     sessions: items(raw.sessions, 'sessions', parseSession),
     songAttempts: items(raw.songAttempts, 'songAttempts', parseAttempt),
     userSongs: items(raw.userSongs, 'userSongs', parseSong),
+    songProgress: raw.songProgress === undefined ? [] : items(raw.songProgress, 'songProgress', parseSongProgress),
   }
 }
 
 export async function exportBackup(database: ViolinDb = db): Promise<string> {
-  const [profile, noteCards, sessions, songAttempts, userSongs] = await Promise.all([
+  const [profile, noteCards, sessions, songAttempts, userSongs, songProgress] = await Promise.all([
     database.profile.toArray(),
     database.noteCards.toArray(),
     database.sessions.toArray(),
     database.songAttempts.toArray(),
     database.userSongs.toArray(),
+    database.songProgress.toArray(),
   ])
   const payload: BackupFile = {
     version: BACKUP_VERSION,
@@ -265,6 +288,7 @@ export async function exportBackup(database: ViolinDb = db): Promise<string> {
     sessions,
     songAttempts,
     userSongs,
+    songProgress,
   }
   return JSON.stringify(payload)
 }
@@ -273,22 +297,20 @@ export async function importBackup(json: string, database: ViolinDb = db): Promi
   const backup = parseBackup(json)
   await database.transaction(
     'rw',
-    database.profile,
-    database.noteCards,
-    database.sessions,
-    database.songAttempts,
-    database.userSongs,
+    [database.profile, database.noteCards, database.sessions, database.songAttempts, database.userSongs, database.songProgress],
     async () => {
       await database.profile.clear()
       await database.noteCards.clear()
       await database.sessions.clear()
       await database.songAttempts.clear()
       await database.userSongs.clear()
+      await database.songProgress.clear()
       await database.profile.bulkPut(backup.profile)
       await database.noteCards.bulkPut(backup.noteCards)
       await database.sessions.bulkPut(backup.sessions)
       await database.songAttempts.bulkPut(backup.songAttempts)
       await database.userSongs.bulkPut(backup.userSongs)
+      if (backup.songProgress?.length) await database.songProgress.bulkPut(backup.songProgress)
     },
   )
 }

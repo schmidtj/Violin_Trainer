@@ -11,6 +11,11 @@
   --warn-soft: #fff1c9;
   --oops: #e2665a;
   --oops-soft: #fde4e1;
+  --string-g: #1d64d8;
+  --string-d: #f5c400;
+  --string-d-edge: #8a6200;
+  --string-a: #18181b;
+  --string-e: #168a44;
   --radius: 18px;
   --shadow: 0 4px 14px rgb(43 33 64 / 10%);
 

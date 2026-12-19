@@ -146,6 +146,7 @@ export function FingerDrill() {
           <button
             key={s}
             type="button"
+            data-string={s}
             aria-label={`${s} string fingers`}
             aria-pressed={string === s}
             onClick={() => pickString(s)}

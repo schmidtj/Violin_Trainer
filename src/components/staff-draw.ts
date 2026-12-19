@@ -14,13 +14,15 @@ import {
 } from 'vexflow'
 import { noteName } from '../music/pitch'
 import type { Measure, SongNote } from '../music/song'
+import type { ViolinString } from '../music/violin'
 import {
   STAFF_SCALE,
-  fingeringNumber,
   lineMeasureIndexes,
   measuresPerLine,
+  noteFingering,
   notePaint,
   playableIndexGrid,
+  stringColor,
   themeColor,
   vexKey,
   type NotePaint,
@@ -43,6 +45,7 @@ interface ThemeColors {
   good: string
   warn: string
   oops: string
+  strings: Record<ViolinString, string>
 }
 
 function colorsOf(host: HTMLElement): ThemeColors {
@@ -52,6 +55,12 @@ function colorsOf(host: HTMLElement): ThemeColors {
     good: read('good'),
     warn: read('warn'),
     oops: read('oops'),
+    strings: {
+      G: stringColor(host, 'G'),
+      D: stringColor(host, 'D'),
+      A: stringColor(host, 'A'),
+      E: stringColor(host, 'E'),
+    },
   }
 }
 
@@ -59,6 +68,8 @@ function paintColor(paint: NotePaint, colors: ThemeColors): { fill: string; stro
   switch (paint) {
     case 'plain':
       return undefined
+    case 'outside':
+      return { fill: '#cbc3db', stroke: '#cbc3db' }
     case 'current':
       return { fill: colors.brand, stroke: colors.brand }
     case 'correct':
@@ -85,20 +96,39 @@ function label(text: string, where: 'top' | 'bottom'): Annotation {
   return annotation
 }
 
-function buildStaveNote(songNote: SongNote, showFingerings: boolean, showNoteNames: boolean): StaveNote {
+interface BuiltNote {
+  note: StaveNote
+  fingeringAnnotation?: Annotation
+  fingeringString?: ViolinString
+}
+
+function buildStaveNote(
+  songNote: SongNote,
+  showFingerings: boolean,
+  showNoteNames: boolean,
+  colors: ThemeColors,
+): BuiltNote {
   const dots = songNote.dotted ? 1 : 0
   const note = songNote.pitch
     ? new StaveNote({ keys: [vexKey(songNote.pitch)], duration: songNote.duration, dots, clef: 'treble' })
     : new StaveNote({ keys: ['b/4'], duration: `${songNote.duration}r`, dots, clef: 'treble' })
   if (dots) Dot.buildAndAttach([note])
+  let fingeringAnnotation: Annotation | undefined
+  let fingeringString: ViolinString | undefined
   if (songNote.pitch && showFingerings) {
-    const finger = fingeringNumber(songNote)
-    if (finger != null) note.addModifier(label(String(finger), 'top'), 0)
+    const fingering = noteFingering(songNote)
+    if (fingering) {
+      const color = colors.strings[fingering.string]
+      fingeringAnnotation = label(String(fingering.finger), 'top')
+      fingeringAnnotation.setStyle({ fillStyle: color, strokeStyle: color })
+      fingeringString = fingering.string
+      note.addModifier(fingeringAnnotation, 0)
+    }
   }
   if (songNote.pitch && showNoteNames) {
     note.addModifier(label(noteName(songNote.pitch), 'bottom'), 0)
   }
-  return note
+  return { note, fingeringAnnotation, fingeringString }
 }
 
 function clampRange(count: number, range: readonly [number, number] | undefined): { from: number; to: number } {
@@ -174,10 +204,16 @@ function drawMeasure(
   const showNoteNames = options.input.showNoteNames ?? false
   const built = measure.map((songNote, noteIndex) => {
     const playableIndex = options.grid[measureIndex]?.[noteIndex] ?? null
-    const note = buildStaveNote(songNote, showFingerings, showNoteNames)
-    const paint = notePaint(playableIndex, options.input.currentIndex, options.input.verdicts)
+    const paint = notePaint(playableIndex, options.input.currentIndex, options.input.verdicts, options.input.noteRange)
+    const active = paint !== 'outside'
+    const { note, fingeringAnnotation, fingeringString } = buildStaveNote(
+      songNote,
+      showFingerings && active,
+      showNoteNames && active,
+      options.colors,
+    )
     styleNote(note, paint, options.colors)
-    return { note, playableIndex, paint }
+    return { note, fingeringAnnotation, fingeringString, playableIndex, paint }
   })
 
   if (built.length === 0) {
@@ -197,6 +233,10 @@ function drawMeasure(
   for (const beam of beams) beam.setContext(ctx).drawWithStyle()
 
   for (const item of built) {
+    if (item.fingeringAnnotation && item.fingeringString) {
+      const fingeringEl = item.fingeringAnnotation.getSVGElement()
+      if (fingeringEl) fingeringEl.setAttribute('data-string', item.fingeringString)
+    }
     if (item.playableIndex == null) continue
     const element = item.note.getSVGElement()
     if (!element) continue

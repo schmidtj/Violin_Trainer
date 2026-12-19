@@ -5,6 +5,7 @@ import {
   fingeringNumber,
   lineMeasureIndexes,
   measuresPerLine,
+  noteFingering,
   notePaint,
   playableIndexGrid,
   vexKey,
@@ -71,6 +72,20 @@ describe('staff layout', () => {
     ).toBe(4)
   })
 
+  it('identifies the string along with the finger for all four strings and explicit hints', () => {
+    expect(noteFingering({ pitch: parsePitch('A3'), duration: 'q' })).toEqual({ string: 'G', finger: 1 })
+    expect(noteFingering({ pitch: parsePitch('F#4'), duration: 'q' })).toEqual({ string: 'D', finger: 2 })
+    expect(noteFingering({ pitch: parsePitch('B4'), duration: 'q' })).toEqual({ string: 'A', finger: 1 })
+    expect(noteFingering({ pitch: parsePitch('E5'), duration: 'q' })).toEqual({ string: 'E', finger: 0 })
+    expect(
+      noteFingering({
+        pitch: parsePitch('E5'),
+        duration: 'q',
+        fingering: { string: 'A', spot: '4' },
+      }),
+    ).toEqual({ string: 'A', finger: 4 })
+  })
+
   it('keeps the current note purple even when that note already has a verdict', () => {
     expect(notePaint(4, 4, { 4: 'correct' })).toBe('current')
     expect(notePaint(1, 4, { 1: 'out-of-tune' })).toBe('out-of-tune')
@@ -78,5 +93,12 @@ describe('staff layout', () => {
     expect(notePaint(3, undefined, { 3: 'missed' })).toBe('missed')
     expect(notePaint(null, 0, { 0: 'correct' })).toBe('plain')
     expect(notePaint(7, 4, {})).toBe('plain')
+  })
+
+  it('dims notes outside the active noteRange', () => {
+    expect(notePaint(0, 2, {}, [2, 5])).toBe('outside')
+    expect(notePaint(6, 2, {}, [2, 5])).toBe('outside')
+    expect(notePaint(2, 2, {}, [2, 5])).toBe('current')
+    expect(notePaint(3, 2, { 3: 'correct' }, [2, 5])).toBe('correct')
   })
 })

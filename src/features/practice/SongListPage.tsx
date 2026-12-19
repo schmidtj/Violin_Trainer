@@ -1,10 +1,13 @@
+import { useMemo } from 'react'
 import { Link } from 'react-router-dom'
+import { starsFor } from '../../music/feedback'
+import { buildSongPlan } from '../../music/sections'
 import { SKILL_BY_ID, type SkillId } from '../../music/skills'
 import type { Song } from '../../music/song'
 import { isSongUnlocked, useAllSongs } from '../../songs/useSongs'
 import { useProfile } from '../../store/profile'
+import { useSongProgress } from '../../store/songProgress'
 import { useSongStats } from '../../store/stats'
-import { starsFor } from '../../music/feedback'
 import { StarRow } from './ResultsCard'
 import './practice.css'
 
@@ -22,9 +25,7 @@ export default function SongListPage() {
   return (
     <div className="song-list">
       <h1>Pick a song 🎶</h1>
-      {assigned.length > 0 && (
-        <SongShelf title="From your teacher" songs={assigned} />
-      )}
+      {assigned.length > 0 && <SongShelf title="From your teacher" songs={assigned} />}
       {unlocked.length > 0 && <SongShelf title="Your songs" songs={unlocked} />}
       {locked.length > 0 && (
         <section aria-label="Coming soon">
@@ -59,10 +60,24 @@ function SongShelf({ title, songs }: { title: string; songs: readonly Song[] }) 
 
 function SongCard({ song }: { song: Song }) {
   const stats = useSongStats(song.id)
+  const plan = useMemo(() => buildSongPlan(song), [song])
+  const progress = useSongProgress(song.id, plan)
+  const inProgress =
+    progress && !progress.completed && (progress.stageIndex > 0 || progress.sectionIndex > 0 || progress.repsDone > 0)
+  const currentStage = progress ? plan.stages[progress.stageIndex] : undefined
+
   return (
     <Link to={`/songs/${song.id}`} className="card song-card">
       <span className="song-card-title">{song.title}</span>
-      {stats?.best != null ? <StarRow stars={starsFor(stats.best)} /> : <span className="song-card-new">New!</span>}
+      {stats?.best != null ? (
+        <StarRow stars={starsFor(stats.best)} />
+      ) : inProgress && currentStage ? (
+        <span className="song-card-progress">
+          Stage {progress.stageIndex + 1}/{plan.stages.length} · {currentStage.title}
+        </span>
+      ) : (
+        <span className="song-card-new">New!</span>
+      )}
     </Link>
   )
 }

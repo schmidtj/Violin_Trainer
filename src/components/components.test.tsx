@@ -9,7 +9,7 @@ import { flashcardMetrics } from './flashcard-layout'
 import { NoteFlashcard } from './NoteFlashcard'
 import { Staff } from './Staff'
 import { TuningMeter } from './TuningMeter'
-import { vexKey } from './notation'
+import { STRING_COLOR_FALLBACK, vexKey } from './notation'
 
 const song = {
   key: 'A',
@@ -151,6 +151,34 @@ describe('notation rendering', () => {
     const labels = [...container.querySelectorAll('.vf-annotation')].map((node) => node.textContent)
     expect(labels.filter((label) => label === '4')).toHaveLength(1)
     expect(labels.filter((label) => label === '0')).toHaveLength(3)
+    const hintedGroup = container.querySelector('.vf-annotation[data-string="A"]')
+    expect(hintedGroup?.textContent).toBe('4')
+    expect(hintedGroup?.getAttribute('fill')).toBe(STRING_COLOR_FALLBACK.A)
+  })
+
+  it('color-codes fingering numbers above notes to match each string, even on styled notes', () => {
+    const fourStrings = {
+      key: 'D',
+      timeSignature: [4, 4] as const,
+      measures: parseMeasures('A3:q F#4:q B4:q E5:q'),
+    }
+    const { container } = render(
+      <Staff song={fourStrings} showFingerings currentIndex={1} verdicts={{ 0: 'correct' }} />,
+    )
+    const expected = [
+      { string: 'G', text: '1', fill: STRING_COLOR_FALLBACK.G },
+      { string: 'D', text: '2', fill: STRING_COLOR_FALLBACK.D },
+      { string: 'A', text: '1', fill: STRING_COLOR_FALLBACK.A },
+      { string: 'E', text: '0', fill: STRING_COLOR_FALLBACK.E },
+    ]
+    const annotations = [...container.querySelectorAll('.vf-annotation[data-string]')]
+    expect(
+      annotations.map((el) => ({
+        string: el.getAttribute('data-string'),
+        text: el.textContent,
+        fill: el.getAttribute('fill'),
+      })),
+    ).toEqual(expected)
   })
 })
 
@@ -206,6 +234,15 @@ describe('flashcard, fingerboard, and meter', () => {
     const marked = screen.getByRole('button', { name: 'E string, 3' })
     expect(marked).toHaveTextContent('here')
     expect(marked.querySelector('.spot-label')?.textContent).toBe('3')
+  })
+
+  it('color-codes all four strings and badges on the fingerboard', () => {
+    const { container } = render(<Fingerboard />)
+    for (const s of ['G', 'D', 'A', 'E'] as const) {
+      const lower = s.toLowerCase()
+      expect(container.querySelector(`line.string.string-${lower}[data-string="${s}"]`)).toBeInstanceOf(Element)
+      expect(container.querySelector(`circle.string-badge.string-${lower}`)).toBeInstanceOf(Element)
+    }
   })
 
   it('draws low 1 when a mark targets it, and every spot when showAllSpots is set', () => {

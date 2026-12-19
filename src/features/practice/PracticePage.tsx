@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useMemo, useReducer, useRef, useState } from 'react'
+import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { playMelody, type Playback } from '../../audio/synth'
 import type { DetectedNote } from '../../audio/types'
@@ -7,25 +7,43 @@ import { Fingerboard, type FingerMark } from '../../components/Fingerboard'
 import { Staff } from '../../components/Staff'
 import { TuningMeter } from '../../components/TuningMeter'
 import type { NoteVerdict } from '../../music/results'
+import {
+  buildSongPlan,
+  shortSectionForMeasure,
+  shortSectionForNote,
+  type SongPlan,
+} from '../../music/sections'
 import type { SkillId } from '../../music/skills'
-import { playableNotes, type Song } from '../../music/song'
+import { playableNotes, type PlayableNote, type Song } from '../../music/song'
 import { BUILTIN_SONGS } from '../../songs/library'
 import { useAllSongs } from '../../songs/useSongs'
-import type { SongAttempt } from '../../store/db'
+import type { SongAttempt, SongProgress } from '../../store/db'
 import { recordSession, recordSongAttempt } from '../../store/history'
 import { useProfile } from '../../store/profile'
 import { checkAndApplyUnlocks } from '../../store/progression'
+import {
+  advanceSongProgress,
+  overallProgressFraction,
+  resetSongProgress,
+  saveSongProgress,
+  sectionStatus,
+  stageStatus,
+  useSongProgress,
+} from '../../store/songProgress'
 import { Celebration } from '../shared/Celebration'
 import { SimPanel } from '../shared/SimPanel'
 import { useNoteInput } from '../shared/useNoteInput'
 import { coach, targetPlacement, targetWords } from './coaching'
 import {
+  activeSection,
+  activeStage,
   attemptFrom,
   initPractice,
-  LOOP_REPS,
+  isCleanRep,
   phaseReducer,
-  playableMeasures,
+  practiceNotes,
   practiceReducer,
+  repMilestoneText,
   type MicTrouble,
   type Phase,
   type Setup,
@@ -49,14 +67,23 @@ export default function PracticePage() {
       </div>
     )
   }
-  return <SongPractice key={song.id} song={song} centsTolerance={profile.centsTolerance} />
+  return <SongPracticeLoader key={song.id} song={song} centsTolerance={profile.centsTolerance} />
 }
 
-const MODES: { setup: (measure: number) => Setup; label: string; icon: string }[] = [
-  { setup: () => ({ mode: 'wait' }), label: 'Wait for me', icon: '🐢' },
-  { setup: (measure) => ({ mode: 'loop', measure }), label: 'Practice a measure', icon: '🔁' },
-  { setup: () => ({ mode: 'play-through' }), label: 'Play it all', icon: '🎵' },
-]
+function SongPracticeLoader({ song, centsTolerance }: { song: Song; centsTolerance: number }) {
+  const plan = useMemo(() => buildSongPlan(song), [song])
+  const progress = useSongProgress(song.id, plan)
+  if (!progress) return <p className="practice-wait">Getting your music ready…</p>
+  return (
+    <SongPractice
+      key={`${song.id}:${plan.structureKey}`}
+      song={song}
+      plan={plan}
+      initialProgress={progress}
+      centsTolerance={centsTolerance}
+    />
+  )
+}
 
 async function saveAttempt(attempt: SongAttempt): Promise<SkillId | null> {
   await recordSongAttempt(attempt)
@@ -70,12 +97,26 @@ async function saveAttempt(attempt: SongAttempt): Promise<SkillId | null> {
   return checkAndApplyUnlocks(BUILTIN_SONGS)
 }
 
-function SongPractice({ song, centsTolerance }: { song: Song; centsTolerance: number }) {
+function SongPractice({
+  song,
+  plan,
+  initialProgress,
+  centsTolerance,
+}: {
+  song: Song
+  plan: SongPlan
+  initialProgress: SongProgress
+  centsTolerance: number
+}) {
   const allNotes = useMemo(() => playableNotes(song), [song])
-  const measures = useMemo(() => playableMeasures(allNotes), [allNotes])
-  const [practice, send] = useReducer(practiceReducer, undefined, () =>
-    initPractice(allNotes, { mode: 'wait' }, centsTolerance),
-  )
+  const [progress, setProgress] = useState<SongProgress>(initialProgress)
+  const [practice, send] = useReducer(practiceReducer, undefined, () => {
+    const initialSetup: Setup =
+      plan.stages.length > 0
+        ? { mode: 'guided', stageIndex: initialProgress.stageIndex, sectionIndex: initialProgress.sectionIndex }
+        : { mode: 'play-through' }
+    return initPractice(allNotes, plan, initialSetup, centsTolerance)
+  })
   const [phase, go] = useReducer(phaseReducer, { name: 'idle' })
   const [slow, setSlow] = useState(false)
   const [unlocked, setUnlocked] = useState<SkillId | null>(null)
@@ -89,7 +130,12 @@ function SongPractice({ song, centsTolerance }: { song: Song; centsTolerance: nu
     if (!listening) return
     if (e.type === 'note-start') setHeldNote(e.note)
     if (e.type === 'note-end') setHeldNote(null)
-    if (e.type !== 'note-update') send(e)
+    if (e.type === 'note-update') return
+    send(e)
+    const next = practiceReducer(practice, e)
+    if (next.follower.status === 'finished') {
+      endAttempt(next)
+    }
   })
   const { start, stop, status } = input
 
@@ -107,6 +153,14 @@ function SongPractice({ song, centsTolerance }: { song: Song; centsTolerance: nu
   useEffect(() => () => playback.current?.stop(), [])
 
   const { setup, follower } = practice
+  const stage = activeStage(plan, setup)
+  const section = activeSection(plan, setup)
+  const isMultiRepSection = setup.mode === 'guided' && stage !== undefined && stage.sections.length > 1
+  const isFrontier =
+    setup.mode === 'guided' &&
+    !progress.completed &&
+    setup.stageIndex === progress.stageIndex &&
+    setup.sectionIndex === progress.sectionIndex
 
   function save(attempt: SongAttempt) {
     saveAttempt(attempt)
@@ -114,37 +168,191 @@ function SongPractice({ song, centsTolerance }: { song: Song; centsTolerance: nu
       .catch((err: unknown) => console.error('Could not save the attempt', err))
   }
 
-  function endAttempt() {
+  function persistProgress(next: SongProgress) {
+    setProgress(next)
+    saveSongProgress(next).catch((err: unknown) => console.error('Could not save song progress', err))
+  }
+
+  function endAttempt(currentPractice = practice) {
     if (phase.name !== 'listening') return
     const now = Date.now()
-    const done = attemptFrom(practice, song.id, phase.repStartedAt, now)
-    if (setup.mode === 'loop') {
-      if (follower.status !== 'finished' || !done) {
-        go(phase.reps.length ? { type: 'finished', card: { kind: 'loop', measure: setup.measure, reps: phase.reps } } : { type: 'stop' })
+    const currentFollower = currentPractice.follower
+    const done = attemptFrom(currentPractice, song.id, phase.repStartedAt, now)
+
+    if (isMultiRepSection && stage && section) {
+      if (currentFollower.status !== 'finished' || !done) {
+        if (done) save(done.attempt)
+        if (phase.repsDone > 0) {
+          go({
+            type: 'finished',
+            card: {
+              kind: 'section-paused',
+              stageIndex: stage.index,
+              stageTitle: stage.title,
+              sectionIndex: section.index,
+              sectionLabel: section.label,
+              repsDone: phase.repsDone,
+              repsRequired: stage.repsRequired,
+            },
+          })
+        } else {
+          go({ type: 'stop' })
+        }
         return
       }
+
       save(done.attempt)
-      go({ type: 'rep-done', stars: done.summary.stars, measure: setup.measure, at: now })
-      send({ type: 'restart' })
-      return
+
+      if (!isCleanRep(currentFollower.results)) {
+        go({
+          type: 'rep-progress',
+          repsDone: phase.repsDone,
+          repNote: { tone: 'retry', text: 'Almost! Play that section once more smoothly.' },
+          at: now,
+        })
+        send({ type: 'restart' })
+        return
+      }
+
+      const nextRepsDone = phase.repsDone + 1
+      if (isFrontier) {
+        const outcome = advanceSongProgress(progress, plan, stage.index, section.index, now)
+        persistProgress(outcome.progress)
+        if (outcome.kind === 'rep') {
+          go({
+            type: 'rep-progress',
+            repsDone: outcome.repsDone,
+            repNote: { tone: 'good', text: repMilestoneText(outcome.repsDone, outcome.repsRequired) },
+            at: now,
+          })
+          send({ type: 'restart' })
+          return
+        }
+        if (outcome.kind === 'section-done') {
+          const nextSection = stage.sections[outcome.nextSectionIndex]
+          go({
+            type: 'finished',
+            card: {
+              kind: 'section-done',
+              stageIndex: stage.index,
+              stageTitle: stage.title,
+              sectionIndex: section.index,
+              sectionLabel: section.label,
+              totalSections: stage.sections.length,
+              nextSectionIndex: nextSection.index,
+              nextSectionLabel: nextSection.label,
+              repsRequired: stage.repsRequired,
+              stars: done.summary.stars,
+            },
+          })
+          return
+        }
+        if (outcome.kind === 'stage-done') {
+          const nextStage = plan.stages[outcome.nextStageIndex]
+          go({
+            type: 'finished',
+            card: {
+              kind: 'stage-done',
+              completedStageIndex: stage.index,
+              completedStageTitle: stage.title,
+              nextStageIndex: nextStage.index,
+              nextStageTitle: nextStage.title,
+              nextStageSectionCount: nextStage.sections.length,
+              stars: done.summary.stars,
+            },
+          })
+          return
+        }
+      }
+
+      // Replaying an already-completed or targeted section (non-frontier)
+      if (nextRepsDone < stage.repsRequired) {
+        go({
+          type: 'rep-progress',
+          repsDone: nextRepsDone,
+          repNote: { tone: 'good', text: repMilestoneText(nextRepsDone, stage.repsRequired) },
+          at: now,
+        })
+        send({ type: 'restart' })
+        return
+      }
+
+      if (section.index + 1 < stage.sections.length) {
+        const nextSection = stage.sections[section.index + 1]
+        go({
+          type: 'finished',
+          card: {
+            kind: 'section-done',
+            stageIndex: stage.index,
+            stageTitle: stage.title,
+            sectionIndex: section.index,
+            sectionLabel: section.label,
+            totalSections: stage.sections.length,
+            nextSectionIndex: nextSection.index,
+            nextSectionLabel: nextSection.label,
+            repsRequired: stage.repsRequired,
+            stars: done.summary.stars,
+          },
+        })
+        return
+      }
+
+      const nextStage = plan.stages[stage.index + 1]
+      if (nextStage) {
+        go({
+          type: 'finished',
+          card: {
+            kind: 'stage-done',
+            completedStageIndex: stage.index,
+            completedStageTitle: stage.title,
+            nextStageIndex: nextStage.index,
+            nextStageTitle: nextStage.title,
+            nextStageSectionCount: nextStage.sections.length,
+            stars: done.summary.stars,
+          },
+        })
+        return
+      }
     }
+
+    // Full-song stage (guided wait) or full-song play-through
     if (!done) {
       go({ type: 'stop' })
       return
     }
     save(done.attempt)
-    go({ type: 'finished', card: { kind: 'song', summary: done.summary, partial: follower.status !== 'finished' } })
+    const finishedSong = currentFollower.status === 'finished'
+    let finishedLadder = false
+    if (setup.mode === 'guided' && finishedSong && stage && section && isCleanRep(currentFollower.results)) {
+      if (isFrontier) {
+        const outcome = advanceSongProgress(progress, plan, stage.index, section.index, now)
+        persistProgress(outcome.progress)
+      }
+      finishedLadder = true
+    }
+    go({
+      type: 'finished',
+      card: { kind: 'song', summary: done.summary, partial: !finishedSong, finishedLadder },
+    })
   }
-
-  const onFinished = useEffectEvent(endAttempt)
-  const finishedWhileListening = listening && follower.status === 'finished'
-  useEffect(() => {
-    if (finishedWhileListening) onFinished()
-  }, [finishedWhileListening])
 
   function stopDemo() {
     playback.current?.stop()
     playback.current = null
+  }
+
+  function startingRepsFor(targetSetup: Setup): { repsDone: number; repsRequired: number } {
+    if (targetSetup.mode !== 'guided') return { repsDone: 0, repsRequired: 1 }
+    const targetStage = plan.stages[targetSetup.stageIndex]
+    if (!targetStage) return { repsDone: 0, repsRequired: 1 }
+    const onFrontier =
+      !progress.completed &&
+      targetSetup.stageIndex === progress.stageIndex &&
+      targetSetup.sectionIndex === progress.sectionIndex
+    return {
+      repsDone: onFrontier ? progress.repsDone : 0,
+      repsRequired: targetStage.repsRequired,
+    }
   }
 
   function listen(next?: Setup) {
@@ -152,8 +360,10 @@ function SongPractice({ song, centsTolerance }: { song: Song; centsTolerance: nu
     // oxlint-disable-next-line react/purity
     const now = Date.now()
     stopDemo()
+    const targetSetup = next ?? setup
     send(next ? { type: 'setup', setup: next } : { type: 'restart' })
-    go({ type: 'listen', at: now })
+    const { repsDone, repsRequired } = startingRepsFor(targetSetup)
+    go({ type: 'listen', at: now, repsDone, repsRequired })
   }
 
   function choose(next: Setup) {
@@ -162,9 +372,8 @@ function SongPractice({ song, centsTolerance }: { song: Song; centsTolerance: nu
     send({ type: 'setup', setup: next })
   }
 
-  function listenFirst() {
+  function playDemoNotes(notes: readonly PlayableNote[]) {
     stopDemo()
-    const notes = follower.notes
     const firstBeat = notes[0]?.startBeat ?? 0
     go({ type: 'demo-start' })
     playback.current = playMelody(
@@ -180,11 +389,36 @@ function SongPractice({ song, centsTolerance }: { song: Song; centsTolerance: nu
     )
   }
 
-  const hereMeasure = (follower.notes[follower.position] ?? follower.notes[0])?.measureIndex ?? 0
-  const loopMeasure = setup.mode === 'loop' ? setup.measure : null
+  function listenFirst() {
+    playDemoNotes(follower.notes)
+  }
+
+  function listenSection(stageIndex: number, sectionIndex: number) {
+    const nextSetup: Setup = { mode: 'guided', stageIndex, sectionIndex }
+    send({ type: 'setup', setup: nextSetup })
+    playDemoNotes(practiceNotes(allNotes, plan, nextSetup))
+  }
+
+  function handleStartOver() {
+    stopDemo()
+    if (phase.name !== 'idle') go({ type: 'stop' })
+    // oxlint-disable-next-line react/purity
+    const now = Date.now()
+    resetSongProgress(song.id, plan, now)
+      .then((fresh) => {
+        setProgress(fresh)
+        send({ type: 'setup', setup: { mode: 'guided', stageIndex: 0, sectionIndex: 0 } })
+      })
+      .catch((err: unknown) => console.error('Could not reset song progress', err))
+  }
+
   const measureRange = useMemo(
-    () => (loopMeasure === null ? undefined : ([loopMeasure, loopMeasure] as const)),
-    [loopMeasure],
+    () => (section ? section.measureRange : undefined),
+    [section],
+  )
+  const noteRange = useMemo(
+    () => (section ? ([section.startIndex, section.endIndex] as const) : undefined),
+    [section],
   )
   const verdicts = useMemo(() => {
     const out: Partial<Record<number, NoteVerdict>> = {}
@@ -219,12 +453,39 @@ function SongPractice({ song, centsTolerance }: { song: Song; centsTolerance: nu
   const liveCents =
     listening && sounding && expected && (sounding.midi - expected.midi) % 12 === 0 ? sounding.cents : null
 
-  const measureStep = (delta: number) => {
-    if (loopMeasure === null) return
-    const at = measures.indexOf(loopMeasure)
-    const next = measures[at + delta]
-    if (next !== undefined) choose({ mode: 'loop', measure: next })
-  }
+  const displayedReps =
+    phase.name === 'listening'
+      ? phase.repsDone
+      : isFrontier
+        ? progress.repsDone
+        : 0
+
+  const progressPct = Math.round(overallProgressFraction(progress, plan) * 100)
+  const frontierStage = plan.stages[progress.stageIndex]
+  const frontierSection = frontierStage?.sections[progress.sectionIndex]
+  const viewingEarlier =
+    setup.mode === 'guided' &&
+    !progress.completed &&
+    (setup.stageIndex !== progress.stageIndex || setup.sectionIndex !== progress.sectionIndex)
+
+  const canTapToShortSection =
+    plan.stages.length > 1 && (setup.mode === 'play-through' || (setup.mode === 'guided' && setup.stageIndex > 0))
+
+  const sectionGoalCopy = useMemo(() => {
+    if (!stage || !section || stage.sections.length <= 1) return null
+    if (!isFrontier) {
+      return `Reviewing ${section.label} (${section.noteCount} notes)`
+    }
+    const nextSection = stage.sections[section.index + 1]
+    if (nextSection) {
+      return `Play ${stage.repsRequired} times smoothly to unlock ${nextSection.label}`
+    }
+    const nextStage = plan.stages[stage.index + 1]
+    if (nextStage) {
+      return `Last part of ${stage.title.toLowerCase()}! Play ${stage.repsRequired} times to unlock ${nextStage.title}`
+    }
+    return null
+  }, [stage, section, isFrontier, plan.stages])
 
   return (
     <div className="practice">
@@ -236,45 +497,146 @@ function SongPractice({ song, centsTolerance }: { song: Song; centsTolerance: nu
       </header>
 
       <div className="practice-modes" role="radiogroup" aria-label="How do you want to practice?">
-        {MODES.map((m) => {
-          const next = m.setup(loopMeasure ?? hereMeasure)
-          const selected = next.mode === setup.mode
-          return (
-            <button
-              key={next.mode}
-              role="radio"
-              aria-checked={selected}
-              className={selected ? 'practice-mode is-on' : 'practice-mode'}
-              onClick={() => !selected && choose(next)}
-            >
-              <span aria-hidden>{m.icon}</span> {m.label}
-            </button>
-          )
-        })}
+        <button
+          role="radio"
+          aria-checked={setup.mode === 'guided'}
+          className={setup.mode === 'guided' ? 'practice-mode is-on' : 'practice-mode'}
+          onClick={() =>
+            setup.mode !== 'guided' &&
+            plan.stages.length > 0 &&
+            choose({ mode: 'guided', stageIndex: progress.stageIndex, sectionIndex: progress.sectionIndex })
+          }
+          disabled={plan.stages.length === 0}
+        >
+          <span aria-hidden>🪜</span> Learn step by step
+        </button>
+        <button
+          role="radio"
+          aria-checked={setup.mode === 'play-through'}
+          className={setup.mode === 'play-through' ? 'practice-mode is-on' : 'practice-mode'}
+          onClick={() => setup.mode !== 'play-through' && choose({ mode: 'play-through' })}
+        >
+          <span aria-hidden>🎵</span> Play full song
+        </button>
       </div>
 
-      {loopMeasure !== null && (
-        <div className="practice-measure">
-          <button className="secondary" aria-label="Previous measure" disabled={loopMeasure === measures[0]} onClick={() => measureStep(-1)}>
-            ◀
-          </button>
-          <span>
-            Measure {loopMeasure + 1} <small>of {song.measures.length}</small>
-          </span>
-          <button
-            className="secondary"
-            aria-label="Next measure"
-            disabled={loopMeasure === measures[measures.length - 1]}
-            onClick={() => measureStep(1)}
-          >
-            ▶
-          </button>
-          {phase.name === 'listening' && (
-            <span className="practice-reps" aria-label={`${phase.reps.length} of ${LOOP_REPS} times`}>
-              <StarRow stars={phase.reps.length} />
-            </span>
+      {setup.mode === 'guided' && plan.stages.length > 0 && stage && (
+        <section className="card practice-journey" aria-label="Song learning path">
+          <div className="journey-top">
+            <div className="journey-summary">
+              <strong>
+                Stage {stage.index + 1} of {plan.stages.length}: {stage.title}
+              </strong>
+              <span className="journey-meta">
+                {progress.completed
+                  ? 'All stages completed — pick any section to practice!'
+                  : stage.sections.length > 1
+                    ? `${Math.min(
+                        progress.stageIndex === stage.index ? progress.sectionIndex : stage.sections.length,
+                        stage.sections.length,
+                      )} of ${stage.sections.length} parts done`
+                    : 'Play the whole song from start to finish!'}
+              </span>
+            </div>
+            <div className="journey-actions">
+              {viewingEarlier && frontierStage && frontierSection && (
+                <button
+                  className="secondary journey-jump"
+                  onClick={() =>
+                    choose({
+                      mode: 'guided',
+                      stageIndex: progress.stageIndex,
+                      sectionIndex: progress.sectionIndex,
+                    })
+                  }
+                >
+                  Back to {frontierSection.label} →
+                </button>
+              )}
+              {(progress.completed || progress.stageIndex > 0 || progress.sectionIndex > 0 || progress.repsDone > 0) && (
+                <button className="secondary journey-reset" onClick={handleStartOver}>
+                  Start over
+                </button>
+              )}
+            </div>
+          </div>
+
+          <progress
+            className="journey-progress"
+            value={progressPct}
+            max={100}
+            aria-label="Overall song learning progress"
+          />
+
+          {plan.stages.length > 1 && (
+            <ol className="journey-stages" role="list" aria-label="Learning stages">
+              {plan.stages.map((st) => {
+                const stState = stageStatus(progress, st.index)
+                const isSelected = st.index === stage.index
+                const locked = stState === 'locked'
+                return (
+                  <li key={st.index}>
+                    <button
+                      type="button"
+                      className={`journey-stage is-${stState}${isSelected ? ' is-selected' : ''}`}
+                      disabled={locked}
+                      aria-current={isSelected ? 'step' : undefined}
+                      onClick={() => {
+                        if (locked) return
+                        const targetSection =
+                          !progress.completed && st.index === progress.stageIndex ? progress.sectionIndex : 0
+                        choose({ mode: 'guided', stageIndex: st.index, sectionIndex: targetSection })
+                      }}
+                    >
+                      <span className="journey-stage-badge" aria-hidden>
+                        {stState === 'done' ? '✓' : locked ? '🔒' : st.index + 1}
+                      </span>
+                      <span className="journey-stage-text">
+                        <span>{st.title}</span>
+                        <small>
+                          {st.sections.length === 1
+                            ? `${st.sections[0].noteCount} notes`
+                            : `${st.sections.length} parts`}
+                        </small>
+                      </span>
+                    </button>
+                  </li>
+                )
+              })}
+            </ol>
           )}
-        </div>
+
+          {stage.sections.length > 1 && (
+            <ol className="journey-sections" role="list" aria-label={`${stage.title} parts`}>
+              {stage.sections.map((sec) => {
+                const secState = sectionStatus(progress, stage.index, sec.index)
+                const isSelected = section?.index === sec.index
+                const locked = secState === 'locked'
+                const showPartialReps =
+                  secState === 'current' && !progress.completed && progress.repsDone > 0
+                return (
+                  <li key={sec.index}>
+                    <button
+                      type="button"
+                      className={`journey-pill is-${secState}${isSelected ? ' is-selected' : ''}`}
+                      disabled={locked}
+                      aria-current={isSelected ? 'step' : undefined}
+                      onClick={() => !locked && choose({ mode: 'guided', stageIndex: stage.index, sectionIndex: sec.index })}
+                    >
+                      <span aria-hidden>{secState === 'done' ? '✓' : locked ? '🔒' : '▶'}</span>
+                      <span>{sec.label}</span>
+                      {showPartialReps && (
+                        <span className="journey-pill-reps">
+                          {progress.repsDone}/{stage.repsRequired}
+                        </span>
+                      )}
+                    </button>
+                  </li>
+                )
+              })}
+            </ol>
+          )}
+        </section>
       )}
 
       {phase.name === 'results' ? (
@@ -283,6 +645,7 @@ function SongPractice({ song, centsTolerance }: { song: Song; centsTolerance: nu
             <Staff
               song={song}
               measureRange={measureRange}
+              noteRange={noteRange}
               currentIndex={currentIndex}
               verdicts={verdicts}
               showFingerings
@@ -293,14 +656,36 @@ function SongPractice({ song, centsTolerance }: { song: Song; centsTolerance: nu
             card={phase.card}
             onAgain={() => listen()}
             onListen={listenFirst}
-            onPracticeMeasure={(measure) => listen({ mode: 'loop', measure })}
-            onPlayAll={() => listen({ mode: 'play-through' })}
+            onNextSection={(stageIndex, sectionIndex) => choose({ mode: 'guided', stageIndex, sectionIndex })}
+            onListenSection={listenSection}
+            onPracticeMeasure={(measure) => {
+              const shortIdx = shortSectionForMeasure(plan, measure)
+              if (shortIdx !== null) {
+                listen({ mode: 'guided', stageIndex: 0, sectionIndex: shortIdx })
+              }
+            }}
+            onStartOver={plan.stages.length > 1 ? handleStartOver : undefined}
           />
         </>
       ) : (
         <div className="practice-workspace">
           <div className="practice-main">
             <section className="card practice-controls">
+              {isMultiRepSection && stage && section && (
+                <div className="practice-section-bar">
+                  <div className="practice-section-heading">
+                    <span className="practice-section-tag">{section.label}</span>
+                    {sectionGoalCopy && <span className="practice-section-goal">{sectionGoalCopy}</span>}
+                  </div>
+                  <span
+                    className="practice-reps"
+                    aria-label={`${displayedReps} of ${stage.repsRequired} plays`}
+                  >
+                    <StarRow stars={displayedReps} of={stage.repsRequired} />
+                  </span>
+                </div>
+              )}
+
               <div className="practice-toolbar">
                 {phase.name === 'demo' ? (
                   <button
@@ -313,7 +698,7 @@ function SongPractice({ song, centsTolerance }: { song: Song; centsTolerance: nu
                     ⏹ Stop the music
                   </button>
                 ) : listening ? (
-                  <button className="practice-go is-stop" onClick={endAttempt}>
+                  <button className="practice-go is-stop" onClick={() => endAttempt()}>
                     ⏹ Stop
                   </button>
                 ) : (
@@ -332,25 +717,39 @@ function SongPractice({ song, centsTolerance }: { song: Song; centsTolerance: nu
                   </label>
                 </div>
 
-                <ListenStatus phaseName={phase.name} status={status} trouble={phase.name === 'idle' ? phase.trouble : undefined} simulating={simulating} />
+                <ListenStatus
+                  phaseName={phase.name}
+                  status={status}
+                  trouble={phase.name === 'idle' ? phase.trouble : undefined}
+                  simulating={simulating}
+                />
               </div>
+
+              {phase.name === 'listening' && phase.repNote && (
+                <p className={`practice-rep-banner is-${phase.repNote.tone}`} role="status">
+                  {phase.repNote.text}
+                </p>
+              )}
             </section>
 
             <section className="card practice-staff">
               <Staff
                 song={song}
                 measureRange={measureRange}
+                noteRange={noteRange}
                 currentIndex={currentIndex}
                 verdicts={verdicts}
                 showFingerings
                 showNoteNames
                 onNoteClick={(index) => {
-                  if (listening) return
-                  const note = allNotes[index]
-                  if (note) choose({ mode: 'loop', measure: note.measureIndex })
+                  if (listening || !canTapToShortSection) return
+                  const shortIdx = shortSectionForNote(plan, index)
+                  if (shortIdx !== null) choose({ mode: 'guided', stageIndex: 0, sectionIndex: shortIdx })
                 }}
               />
-              {!listening && phase.name !== 'demo' && <p className="practice-tip">Tap a note to practice its measure.</p>}
+              {!listening && phase.name !== 'demo' && canTapToShortSection && (
+                <p className="practice-tip">Tap a note to practice its short section.</p>
+              )}
             </section>
           </div>
 

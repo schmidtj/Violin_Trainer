@@ -64,12 +64,29 @@ export interface SongAttempt {
   accuracy: number
 }
 
+/** Where the learner stands on a song's progressive section-by-section ladder. */
+export interface SongProgress {
+  songId: SongId
+  /** Structural fingerprint of the song's notes so edited songs reset stale progress safely. */
+  structureKey: string
+  /** Current unlocked stage index (0 = shortest sections, last = full song). */
+  stageIndex: number
+  /** Current unlocked section index within `stageIndex`. */
+  sectionIndex: number
+  /** Good reps completed so far on `(stageIndex, sectionIndex)`. */
+  repsDone: number
+  /** True once the learner has finished the full-song stage at least once. */
+  completed: boolean
+  updatedAt: number
+}
+
 export class ViolinDb extends Dexie {
   profile!: EntityTable<Profile, 'id'>
   noteCards!: EntityTable<NoteCard, 'key'>
   sessions!: EntityTable<PracticeSession, 'id'>
   songAttempts!: EntityTable<SongAttempt, 'id'>
   userSongs!: EntityTable<Song, 'id'>
+  songProgress!: EntityTable<SongProgress, 'songId'>
 
   constructor(name = 'violin-practice') {
     super(name)
@@ -79,6 +96,14 @@ export class ViolinDb extends Dexie {
       sessions: '++id, startedAt, kind',
       songAttempts: '++id, songId, startedAt',
       userSongs: 'id',
+    })
+    this.version(2).stores({
+      profile: 'id',
+      noteCards: 'key, mode, dueAt',
+      sessions: '++id, startedAt, kind',
+      songAttempts: '++id, songId, startedAt',
+      userSongs: 'id',
+      songProgress: 'songId',
     })
   }
 }

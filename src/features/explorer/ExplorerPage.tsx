@@ -237,6 +237,7 @@ function ExplorerStage({ mode }: { mode: ExplorerMode }) {
             <button
               key={string}
               type="button"
+              data-string={string}
               aria-label={`${string} string`}
               aria-pressed={target === string}
               onClick={() => onPick(string)}

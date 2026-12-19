@@ -20,6 +20,12 @@
   cursor: pointer;
 }
 
+.vl-staff [data-string='D'] text {
+  stroke: var(--string-d-edge);
+  stroke-width: 0.85px;
+  paint-order: stroke fill;
+}
+
 .vl-staff-error {
   margin: 0.6rem;
   color: var(--oops);

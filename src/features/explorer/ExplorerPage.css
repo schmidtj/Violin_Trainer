@@ -53,8 +53,30 @@
   padding: 0.55em 0;
 }
 
+.explorer-strings button[data-string='G'] {
+  background: var(--string-g);
+  color: #fff;
+}
+
+.explorer-strings button[data-string='D'] {
+  background: var(--string-d);
+  color: var(--ink);
+  border: 2px solid var(--string-d-edge);
+}
+
+.explorer-strings button[data-string='A'] {
+  background: var(--string-a);
+  color: #fff;
+}
+
+.explorer-strings button[data-string='E'] {
+  background: var(--string-e);
+  color: #fff;
+}
+
 .explorer-strings button[aria-pressed='true'] {
-  background: var(--good);
+  box-shadow: 0 0 0 4px var(--bg), 0 0 0 8px var(--brand);
+  transform: translateY(-2px);
 }
 
 .explorer-body {

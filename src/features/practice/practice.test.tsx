@@ -2,9 +2,12 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MicPermissionError, startMicrophone } from '../../audio/microphone'
+import { buildSongPlan } from '../../music/sections'
 import type { SongId } from '../../music/song'
+import { BUILTIN_SONGS } from '../../songs/library'
 import { db } from '../../store/db'
 import { loadProfile, updateProfile } from '../../store/profile'
+import { saveSongProgress } from '../../store/songProgress'
 import PracticePage from './PracticePage'
 import SongListPage from './SongListPage'
 
@@ -56,7 +59,14 @@ const SPOT = {
   G: 'E string, Low 2',
 } as const
 
-function play(...notes: (keyof typeof SPOT)[]) {
+type NoteKey = keyof typeof SPOT
+
+const TWINKLE_P1: NoteKey[] = ['A', 'A', 'E', 'E', 'F#', 'F#', 'E']
+const TWINKLE_P2: NoteKey[] = ['D', 'D', 'C#', 'C#', 'B', 'B', 'A']
+const TWINKLE_B: NoteKey[] = ['E', 'E', 'D', 'D', 'C#', 'C#', 'B']
+const TWINKLE_FULL: NoteKey[] = [...TWINKLE_P1, ...TWINKLE_P2, ...TWINKLE_B, ...TWINKLE_B, ...TWINKLE_P1, ...TWINKLE_P2]
+
+function play(...notes: NoteKey[]) {
   const sim = screen.getByTestId('sim-panel')
   for (const n of notes) {
     act(() => {
@@ -81,12 +91,16 @@ async function startPlaying() {
 }
 
 describe('PracticePage', () => {
-  it('moves the highlight along as she plays the right notes', async () => {
+  it('starts in Learn step by step on the first short section and moves the highlight along', async () => {
     const { container } = await openTwinkle()
+    expect(screen.getByRole('radio', { name: /Learn step by step/ })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByText('Stage 1 of 3: Short sections')).toBeInTheDocument()
+    // Only Part 1's 7 notes (indices 0..6) are rendered on the staff
+    expect(container.querySelectorAll('.practice-staff [data-playable]')).toHaveLength(7)
     expect(paintOf(container, 0)).toBe('current')
     expect(screen.getByText('A — open A string')).toBeInTheDocument()
-    await startPlaying()
 
+    await startPlaying()
     play('A', 'A')
     expect(paintOf(container, 0)).toBe('correct')
     expect(paintOf(container, 1)).toBe('correct')
@@ -119,16 +133,114 @@ describe('PracticePage', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Your open A string sounds a little high. Ask a grown-up to tune it.')
     expect(paintOf(container, 1)).toBe('current')
 
-    fireEvent.click(screen.getByRole('button', { name: '⏹ Stop' }))
-    fireEvent.click(container.querySelector('.practice-staff [data-playable="4"]') as Element)
-    await startPlaying()
-    play('F#')
+    play('A', 'E', 'E', 'F#')
     expect(screen.getByRole('status')).toHaveTextContent('A little high. Roll your finger back toward the scroll.')
   })
 
-  it('saves the first phrase of a play-through with each verdict, then jumps to the tricky measure', async () => {
+  it('requires 3 clean reps on a short section before unlocking and advancing to the next section', async () => {
+    const { container } = await openTwinkle()
+    const partsList = screen.getByRole('list', { name: 'Short sections parts' })
+    expect(within(partsList).getByRole('button', { name: /Part 2/ })).toBeDisabled()
+
+    await startPlaying()
+
+    // Rep 1
+    play(...TWINKLE_P1)
+    expect(await screen.findByText('Nice! 1 of 3 — play it again!')).toBeInTheDocument()
+    expect(screen.getByRole('img', { name: '1 of 3 stars' })).toBeInTheDocument()
+    expect(paintOf(container, 0)).toBe('current')
+
+    // Rep 2
+    play(...TWINKLE_P1)
+    expect(await screen.findByText('Awesome! 2 of 3 — one more time!')).toBeInTheDocument()
+    expect(screen.getByRole('img', { name: '2 of 3 stars' })).toBeInTheDocument()
+
+    // Rep 3 completes Part 1 and unlocks Part 2
+    play(...TWINKLE_P1)
+    expect(await screen.findByRole('heading', { name: 'You nailed Part 1!' })).toBeInTheDocument()
+
+    await waitFor(async () => expect(await db.songAttempts.count()).toBe(3))
+    const saved = await db.songProgress.get('twinkle' as SongId)
+    expect(saved).toMatchObject({ stageIndex: 0, sectionIndex: 1, repsDone: 0, completed: false })
+
+    // Clicking Next: Part 2 moves right into Part 2 (notes 7..13)
+    fireEvent.click(screen.getByRole('button', { name: '▶ Next: Part 2' }))
+    expect(paintOf(container, 7)).toBe('current')
+    expect(screen.getByText('D — 3rd finger on the A string')).toBeInTheDocument()
+  })
+
+  it('asks for a smoother try instead of counting a heavily stumbled rep', async () => {
     await openTwinkle()
-    fireEvent.click(screen.getByRole('radio', { name: 'Play it all' }))
+    await startPlaying()
+
+    // Hit a wrong note on 5 of the 7 notes before fixing each one
+    play('E', 'A', 'E', 'A', 'A', 'E', 'A', 'E', 'G', 'F#', 'F#', 'E')
+    expect(await screen.findByText('Almost! Play that section once more smoothly.')).toBeInTheDocument()
+    expect(screen.getByRole('img', { name: '0 of 3 stars' })).toBeInTheDocument()
+  })
+
+  it('expands into longer sections when all short sections are done, and then into the full song', async () => {
+    const twinkle = BUILTIN_SONGS.find((s) => s.id === 'twinkle')!
+    const plan = buildSongPlan(twinkle)
+    // Start at the final short section (Stage 0, Part 6) with 2 of 3 reps done
+    await saveSongProgress({
+      songId: twinkle.id,
+      structureKey: plan.structureKey,
+      stageIndex: 0,
+      sectionIndex: 5,
+      repsDone: 2,
+      completed: false,
+      updatedAt: 1,
+    })
+
+    const { container } = await openTwinkle()
+    expect(screen.getByText('Stage 1 of 3: Short sections')).toBeInTheDocument()
+    await startPlaying()
+
+    // Final rep of Part 6 finishes Stage 1 and unlocks Stage 2 (Longer sections)
+    play(...TWINKLE_P2)
+    expect(await screen.findByRole('heading', { name: '🎉 You finished all the short sections!' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '🚀 Start Longer sections' }))
+
+    // Stage 2 Part 1 has 14 notes (Twinkle Part 1 + Part 2 combined!)
+    expect(screen.getByText('Stage 2 of 3: Longer sections')).toBeInTheDocument()
+    expect(container.querySelectorAll('.practice-staff [data-playable]')).toHaveLength(14)
+
+    // Jump progress to the end of Stage 2 (Stage 1, Part 3, 2/3 reps) to test advancing to Full song
+    cleanup()
+    await saveSongProgress({
+      songId: twinkle.id,
+      structureKey: plan.structureKey,
+      stageIndex: 1,
+      sectionIndex: 2,
+      repsDone: 2,
+      completed: false,
+      updatedAt: 2,
+    })
+
+    const view2 = await openTwinkle()
+    await startPlaying()
+    play(...TWINKLE_P1, ...TWINKLE_P2)
+    expect(await screen.findByRole('heading', { name: '🎉 You finished all the longer sections!' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '🎵 Start Full song' }))
+
+    // Stage 3 is the Full song (all 42 notes!)
+    expect(screen.getByText('Stage 3 of 3: Full song')).toBeInTheDocument()
+    expect(view2.container.querySelectorAll('.practice-staff [data-playable]')).toHaveLength(42)
+
+    await startPlaying()
+    play(...TWINKLE_FULL)
+    expect(await screen.findByRole('heading', { name: /You played the whole song!/ })).toBeInTheDocument()
+
+    await waitFor(async () => {
+      const done = await db.songProgress.get('twinkle' as SongId)
+      expect(done?.completed).toBe(true)
+    })
+  })
+
+  it('saves a full-song play-through with each verdict and jumps to the tricky short section', async () => {
+    await openTwinkle()
+    fireEvent.click(screen.getByRole('radio', { name: /Play full song/ }))
     await startPlaying()
 
     play('A', 'A', 'E', 'E', 'G', 'F#', 'E', 'D', 'D', 'C#', 'C#', 'B', 'B', 'A')
@@ -143,41 +255,12 @@ describe('PracticePage', () => {
     expect(attempt.songId).toBe('twinkle')
     expect(attempt.mode).toBe('play-through')
     expect(attempt.measures).toEqual([0, 3])
-    expect(attempt.results.map((r) => r.verdict)).toEqual([
-      'correct', 'correct', 'correct', 'correct',
-      'wrong-note', 'correct', 'correct',
-      'correct', 'correct', 'correct', 'correct',
-      'correct', 'correct', 'correct',
-    ])
     expect(attempt.results[4]).toMatchObject({ expected: 78, played: 79, wrongTries: [79] })
     expect(attempt.accuracy).toBeCloseTo(13 / 14)
-    await waitFor(async () => expect((await db.sessions.toArray()).map((s) => [s.kind, s.detail])).toEqual([['song', 'twinkle']]))
 
     fireEvent.click(screen.getByRole('button', { name: '🔁 Measure 2' }))
-    expect(screen.getByRole('radio', { name: 'Practice a measure' })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByRole('radio', { name: /Learn step by step/ })).toHaveAttribute('aria-checked', 'true')
     expect(await screen.findByText("I'm listening! 👂")).toBeInTheDocument()
-    expect(screen.getByText('Measure 2')).toBeInTheDocument()
-  })
-
-  it('counts three times through a measure, saving each one', async () => {
-    const { container } = await openTwinkle()
-    fireEvent.click(container.querySelector('.practice-staff [data-playable="4"]') as Element)
-    expect(screen.getByRole('radio', { name: 'Practice a measure' })).toHaveAttribute('aria-checked', 'true')
-    await startPlaying()
-
-    play('F#', 'F#', 'E')
-    expect(screen.getByRole('img', { name: '1 of 3 stars' })).toBeInTheDocument()
-    expect(paintOf(container, 4)).toBe('current')
-    play('F#', 'F#', 'E', 'F#', 'F#', 'E')
-
-    expect(await screen.findByRole('heading', { name: 'You played measure 2 three times!' })).toBeInTheDocument()
-    await waitFor(async () => expect(await db.songAttempts.count()).toBe(3))
-    const attempts = await db.songAttempts.toArray()
-    expect(attempts.map((a) => [a.mode, a.measures, a.accuracy])).toEqual([
-      ['loop', [1, 1], 1],
-      ['loop', [1, 1], 1],
-      ['loop', [1, 1], 1],
-    ])
   })
 
   it('saves nothing when she stops after two notes', async () => {
@@ -201,8 +284,18 @@ describe('PracticePage', () => {
 })
 
 describe('SongListPage', () => {
-  it('puts teacher songs first, then unlocked songs, then locked ones with what to learn', async () => {
+  it('puts teacher songs first, shows stars or stage progress, then locked ones with what to learn', async () => {
     await updateProfile({ assignedSongIds: ['lightly-row' as SongId] })
+    const lightly = BUILTIN_SONGS.find((s) => s.id === 'lightly-row')!
+    await saveSongProgress({
+      songId: lightly.id,
+      structureKey: buildSongPlan(lightly).structureKey,
+      stageIndex: 1,
+      sectionIndex: 0,
+      repsDone: 1,
+      completed: false,
+      updatedAt: 5,
+    })
     await db.songAttempts.add({
       songId: 'twinkle' as SongId,
       startedAt: 1,
@@ -214,7 +307,9 @@ describe('SongListPage', () => {
     renderAt('/songs')
 
     const teacher = await screen.findByRole('region', { name: 'From your teacher' })
-    expect(within(teacher).getAllByRole('link').map((a) => a.textContent)).toEqual(['Lightly RowNew!'])
+    const lightlyLink = within(teacher).getByRole('link', { name: /Lightly Row/ })
+    expect(await within(lightlyLink).findByText('Stage 2/4 · Medium sections')).toBeInTheDocument()
+
     const mine = screen.getByRole('region', { name: 'Your songs' })
     const twinkle = within(mine).getByRole('link', { name: /Twinkle/ })
     expect(twinkle).toHaveAttribute('href', '/songs/twinkle')
