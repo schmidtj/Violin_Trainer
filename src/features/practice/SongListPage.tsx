@@ -4,6 +4,7 @@ import { starsFor } from '../../music/feedback'
 import { buildSongPlan } from '../../music/sections'
 import { SKILL_BY_ID, type SkillId } from '../../music/skills'
 import type { Song } from '../../music/song'
+import { remainingPolishDrillSteps } from '../../music/songAnalysis'
 import { isSongUnlocked, useAllSongs } from '../../songs/useSongs'
 import { useProfile } from '../../store/profile'
 import { useSongProgress } from '../../store/songProgress'
@@ -65,6 +66,18 @@ function SongCard({ song }: { song: Song }) {
   const inProgress =
     progress && !progress.completed && (progress.stageIndex > 0 || progress.sectionIndex > 0 || progress.repsDone > 0)
   const currentStage = progress ? plan.stages[progress.stageIndex] : undefined
+  const activePolish =
+    progress?.polishRound && !progress.polishRound.completed ? progress.polishRound : undefined
+  const spotsLeft = activePolish
+    ? activePolish.steps.filter((s) => s.kind === 'isolate' && !s.completed).length
+    : 0
+  const drillsLeft = activePolish ? remainingPolishDrillSteps(activePolish) : 0
+  const polishLabel =
+    spotsLeft > 0
+      ? `✨ ${spotsLeft} ${spotsLeft === 1 ? 'spot' : 'spots'} to polish`
+      : drillsLeft > 0
+        ? `✨ ${drillsLeft} ${drillsLeft === 1 ? 'step' : 'steps'} to polish`
+        : '✨ Full song ready'
 
   return (
     <Link to={`/songs/${song.id}`} className="card song-card">
@@ -78,6 +91,7 @@ function SongCard({ song }: { song: Song }) {
       ) : (
         <span className="song-card-new">New!</span>
       )}
+      {activePolish && <span className="song-card-polish">{polishLabel}</span>}
     </Link>
   )
 }

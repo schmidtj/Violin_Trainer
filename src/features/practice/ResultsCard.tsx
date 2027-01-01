@@ -19,6 +19,8 @@ export interface ResultsCardProps {
   onListen(): void
   onNextSection(stageIndex: number, sectionIndex: number): void
   onListenSection(stageIndex: number, sectionIndex: number): void
+  onStartPolish(stepIndex: number): void
+  onListenPolishStep(stepIndex: number): void
   onPracticeMeasure(measure: number): void
   onStartOver?(): void
 }
@@ -29,6 +31,8 @@ export function ResultsCard({
   onListen,
   onNextSection,
   onListenSection,
+  onStartPolish,
+  onListenPolishStep,
   onPracticeMeasure,
   onStartOver,
 }: ResultsCardProps) {
@@ -103,24 +107,98 @@ export function ResultsCard({
     )
   }
 
-  if (card.kind !== 'song') return null
+  if (card.kind === 'polish-step-done') {
+    return (
+      <section className="card practice-results is-celebrate" aria-label="Polish step complete">
+        <StarRow stars={card.repsRequired} of={card.repsRequired} />
+        <h2>You nailed {card.stepLabel}!</h2>
+        <div className="practice-results-actions">
+          <button onClick={() => onStartPolish(card.nextStepIndex)}>
+            {card.nextStepKind === 'full-song' ? '🎵 Play full song' : `▶ Next: ${card.nextStepLabel}`}
+          </button>
+          <button className="secondary" onClick={() => onListenPolishStep(card.nextStepIndex)}>
+            👂 Hear {card.nextStepLabel}
+          </button>
+          <button className="secondary" onClick={onAgain}>
+            🔁 Play {card.stepLabel} again
+          </button>
+        </div>
+      </section>
+    )
+  }
 
-  const { summary, partial, finishedLadder } = card
+  if (card.kind === 'polish-paused') {
+    const remaining = Math.max(0, card.repsRequired - card.repsDone)
+    return (
+      <section className="card practice-results" aria-label="Polish progress saved">
+        <StarRow stars={card.repsDone} of={card.repsRequired} />
+        <h2>
+          Nice work on {card.stepLabel}! ({card.repsDone} of {card.repsRequired})
+        </h2>
+        <p className="practice-tip">
+          Your progress is saved. {remaining === 1 ? '1 more good play' : `${remaining} more good plays`} to finish this
+          step!
+        </p>
+        <div className="practice-results-actions">
+          <button onClick={onAgain}>🎻 Keep going</button>
+          <button className="secondary" onClick={onListen}>
+            👂 Listen first
+          </button>
+        </div>
+      </section>
+    )
+  }
+
+  const { summary, partial, finishedLadder, polishOffer, polishedClean } = card
   return (
-    <section className="card practice-results" aria-label="How it went">
+    <section
+      className={polishedClean || finishedLadder ? 'card practice-results is-celebrate' : 'card practice-results'}
+      aria-label="How it went"
+    >
       <StarRow stars={summary.stars} />
-      <h2>{finishedLadder ? `🎉 You played the whole song! ${summary.message}` : summary.message}</h2>
+      <h2>
+        {polishedClean
+          ? `🎉 Clean full song! You fixed all ${polishedClean.previousRoughCount} tricky ${polishedClean.previousRoughCount === 1 ? 'spot' : 'spots'}!`
+          : finishedLadder
+            ? `🎉 You played the whole song! ${summary.message}`
+            : summary.message}
+      </h2>
       {partial && <p className="practice-tip">That was part of the song. Play it to the end next time!</p>}
 
-      {summary.troubleMeasures.length > 0 && (
+      {polishOffer?.previousRoughCount !== undefined && (
+        <p className="practice-polish-compare">
+          Tricky spots: {polishOffer.previousRoughCount} → {polishOffer.totalRoughCount}
+          {polishOffer.totalRoughCount < polishOffer.previousRoughCount ? '!' : ''}
+        </p>
+      )}
+
+      {polishOffer ? (
         <div className="practice-trouble">
-          <p>Practice a tricky spot:</p>
-          {summary.troubleMeasures.slice(0, 3).map((t) => (
-            <button key={t.measureIndex} className="secondary" onClick={() => onPracticeMeasure(t.measureIndex)}>
-              🔁 Measure {t.measureIndex + 1}
-            </button>
-          ))}
+          <button onClick={() => onStartPolish(0)}>
+            {polishOffer.roundNumber > 1
+              ? `✨ Start Round ${polishOffer.roundNumber} (${polishOffer.spotCount} ${polishOffer.spotCount === 1 ? 'spot' : 'spots'})`
+              : `✨ Polish tricky spots (${polishOffer.spotCount} ${polishOffer.spotCount === 1 ? 'spot' : 'spots'})`}
+          </button>
+          <div className="practice-trouble-spots">
+            <p>Or jump right to a spot:</p>
+            {polishOffer.spots.map((spot) => (
+              <button key={spot.stepIndex} className="secondary" onClick={() => onStartPolish(spot.stepIndex)}>
+                🔁 Measure {spot.measure + 1} · {spot.label}
+              </button>
+            ))}
+          </div>
         </div>
+      ) : (
+        summary.troubleMeasures.length > 0 && (
+          <div className="practice-trouble">
+            <p>Practice a tricky spot:</p>
+            {summary.troubleMeasures.slice(0, 3).map((t) => (
+              <button key={t.measureIndex} className="secondary" onClick={() => onPracticeMeasure(t.measureIndex)}>
+                🔁 Measure {t.measureIndex + 1}
+              </button>
+            ))}
+          </div>
+        )
       )}
 
       {summary.tuning.length > 0 && (
@@ -132,7 +210,9 @@ export function ResultsCard({
       )}
 
       <div className="practice-results-actions">
-        <button onClick={onAgain}>🎻 Play again</button>
+        <button className={polishOffer ? 'secondary' : undefined} onClick={onAgain}>
+          🎻 Play again
+        </button>
         <button className="secondary" onClick={onListen}>
           👂 Listen first
         </button>
