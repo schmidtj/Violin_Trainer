@@ -418,18 +418,36 @@ describe('PracticePage', () => {
       updatedAt: 1,
     })
 
-    await openTwinkle()
+    const { container } = await openTwinkle()
     await startPlaying()
     // Fix Measure 9, only stumble once in Measure 2
     play('A', 'A', 'E', 'E', 'G', 'F#', 'F#', 'E', ...TWINKLE_FULL.slice(7))
 
     expect(await screen.findByText(/2 → 1/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '✨ Start Round 2 (1 spot)' })).toBeInTheDocument()
+    // Full-song Staff stays uncropped (all 42 notes) and no Round 2 pill is falsely marked current
+    expect(container.querySelectorAll('.practice-staff [data-playable]')).toHaveLength(42)
+    expect(screen.getByRole('list', { name: 'Polish steps' }).querySelector('[aria-current="step"]')).toBeNull()
+
     await waitFor(async () => {
       const saved = await db.songProgress.get('twinkle' as SongId)
       expect(saved?.polishRound?.roundNumber).toBe(2)
       expect(saved?.polishRound?.previousRoughCount).toBe(2)
       expect(saved?.polishRound?.sourceRoughCount).toBe(1)
+    })
+
+    // Play again launches the full song in wait mode (not loop or a drill step)
+    fireEvent.click(screen.getByRole('button', { name: '🎻 Play again' }))
+    expect(await screen.findByText("I'm listening! 👂")).toBeInTheDocument()
+    expect(container.querySelectorAll('.practice-staff [data-playable]')).toHaveLength(42)
+    expect(container.querySelector('.practice-reps')).toBeNull()
+    play('E')
+    expect(paintOf(container, 0)).toBe('current')
+    play('A', 'A', 'E', 'E')
+    fireEvent.click(screen.getByRole('button', { name: '⏹ Stop' }))
+    await waitFor(async () => {
+      const attempts = await db.songAttempts.orderBy('startedAt').toArray()
+      expect(attempts.at(-1)?.mode).toBe('wait')
     })
   })
 

@@ -196,8 +196,15 @@ function SongPractice({
   const { setup, follower } = practice
   const activePolishRound =
     progress.polishRound && !progress.polishRound.completed ? progress.polishRound : undefined
+  const showingSongResults = phase.name === 'results' && phase.card.kind === 'song'
+  const showingPolishOffer =
+    phase.name === 'results' && phase.card.kind === 'song' && phase.card.polishOffer !== undefined
   const effectivePolishRound =
-    setup.mode === 'polish' ? (activePolishRound ?? practice.polishRound) : activePolishRound
+    setup.mode === 'polish'
+      ? showingSongResults
+        ? practice.polishRound
+        : (activePolishRound ?? practice.polishRound)
+      : activePolishRound
   const polishStep = activePolishStep(effectivePolishRound, setup)
   const stage = activeStage(plan, setup, effectivePolishRound)
   const section = activeSection(plan, setup, effectivePolishRound)
@@ -834,7 +841,7 @@ function SongPractice({
         <PolishJourneyCard
           round={activePolishRound}
           plan={plan}
-          selectedStepIndex={setup.stepIndex}
+          selectedStepIndex={showingPolishOffer ? -1 : setup.stepIndex}
           onSelectStep={(stepIndex) => {
             if (isPolishStepUnlocked(activePolishRound, stepIndex)) {
               choose({ mode: 'polish', stepIndex }, activePolishRound)
@@ -979,7 +986,7 @@ function SongPractice({
           <ResultsCard
             card={phase.card}
             onAgain={() => {
-              if (setup.mode === 'polish' && !activePolishRound) {
+              if (setup.mode === 'polish' && showingSongResults) {
                 const fallback: Setup =
                   practice.polishRound?.sourceMode === 'play-through'
                     ? { mode: 'play-through' }
