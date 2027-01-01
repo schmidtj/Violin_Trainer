@@ -341,6 +341,9 @@ describe('PracticePage', () => {
     await waitFor(async () => {
       const saved = await db.songProgress.get('twinkle' as SongId)
       expect(saved?.polishRound?.steps.find((s) => s.kind === 'isolate' && s.sectionIndex === 4)?.repsDone).toBe(1)
+      expect(saved?.polishRound?.currentStepIndex).toBe(
+        saved?.polishRound?.steps.findIndex((s) => s.kind === 'isolate' && s.sectionIndex === 4),
+      )
     })
 
     cleanup()
@@ -348,6 +351,7 @@ describe('PracticePage', () => {
     expect(screen.getByRole('radio', { name: /Polish latest run/ })).toHaveAttribute('aria-checked', 'true')
     const reloadedSteps = screen.getByRole('list', { name: 'Polish steps' })
     expect(within(reloadedSteps).getByRole('button', { name: /Part 5/ })).toHaveTextContent('1/3')
+    expect(within(reloadedSteps).getByRole('button', { name: /Part 5/ })).toHaveAttribute('aria-current', 'step')
   })
 
   it('enforces Option A rep strictness, unlocks stitch-in after isolate, and marks ladder complete on clean polish full-song check-in', async () => {
