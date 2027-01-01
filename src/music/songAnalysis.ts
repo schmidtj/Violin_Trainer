@@ -390,7 +390,7 @@ export function advancePolishRep(round: PolishRound, stepIndex: number, now: num
     const steps = round.steps.map((s, i) => (i === stepIndex ? { ...s, repsDone: nextRepsDone } : s))
     return {
       kind: 'rep',
-      round: { ...round, steps, updatedAt: now },
+      round: { ...round, steps, currentStepIndex: stepIndex, updatedAt: now },
       repsDone: nextRepsDone,
       repsRequired: step.repsRequired,
     }
@@ -433,7 +433,7 @@ export function savePolishPartialReps(
 
   const clamped = Math.max(0, Math.min(step.repsRequired - 1, Math.floor(repsDone)))
   const steps = round.steps.map((s, i) => (i === stepIndex ? { ...s, repsDone: clamped } : s))
-  return { ...round, steps, updatedAt: now }
+  return { ...round, steps, currentStepIndex: stepIndex, updatedAt: now }
 }
 
 /** Overall completion fraction across all reps in the Polish Round (0..1). */

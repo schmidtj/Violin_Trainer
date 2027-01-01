@@ -394,6 +394,7 @@ describe('round progression, unlocking, partial reps, and measure lookup', () =>
     if (r1.kind !== 'rep') throw new Error('expected rep')
     expect(r1.repsDone).toBe(1)
     expect(r1.repsRequired).toBe(3)
+    expect(r1.round.currentStepIndex).toBe(3)
     round = r1.round
 
     const r2 = advancePolishRep(round, 3, 201)
@@ -491,6 +492,11 @@ describe('round progression, unlocking, partial reps, and measure lookup', () =>
     const saved = savePolishPartialReps(round, 0, 5, 700)
     expect(saved.steps[0].repsDone).toBe(2)
     expect(saved.steps[0].completed).toBe(false)
+    expect(saved.currentStepIndex).toBe(0)
+
+    const jumped = savePolishPartialReps(round, 3, 1, 702)
+    expect(jumped.steps[3].repsDone).toBe(1)
+    expect(jumped.currentStepIndex).toBe(3)
 
     const savedNeg = savePolishPartialReps(saved, 0, -2, 701)
     expect(savedNeg.steps[0].repsDone).toBe(0)
