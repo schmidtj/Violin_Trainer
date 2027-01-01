@@ -129,7 +129,7 @@ export function analyzeRunBySection(
     let wrongOrMissedCount = 0
     let hesitationCount = 0
     let outOfTuneCount = 0
-    const troubleMeasureSet = new Set<number>()
+    const troubleMeasureCounts = new Map<number, number>()
 
     for (let offset = 0; offset < sectionResults.length; offset += 1) {
       const r = sectionResults[offset]
@@ -143,7 +143,9 @@ export function analyzeRunBySection(
       }
       if (weight > 0) {
         const note = notes[section.startIndex + offset]
-        if (note) troubleMeasureSet.add(note.measureIndex)
+        if (note) {
+          troubleMeasureCounts.set(note.measureIndex, (troubleMeasureCounts.get(note.measureIndex) ?? 0) + 1)
+        }
       }
     }
 
@@ -156,7 +158,9 @@ export function analyzeRunBySection(
       hesitationCount,
       outOfTuneCount,
       accuracy: accuracy({ results: sectionResults }),
-      troubleMeasures: [...troubleMeasureSet].sort((a, b) => a - b),
+      troubleMeasures: [...troubleMeasureCounts.entries()]
+        .sort((a, b) => b[1] - a[1] || a[0] - b[0])
+        .map(([measureIndex]) => measureIndex),
       primaryReason: classifyReason(issueScore, wrongOrMissedCount, hesitationCount, outOfTuneCount),
     })
   }
@@ -170,7 +174,7 @@ function formatMeasureSpan(measures: readonly number[], fallbackRange: readonly 
     return from === to ? `Measure ${from + 1}` : `Measures ${from + 1}–${to + 1}`
   }
   if (measures.length === 1) return `Measure ${measures[0] + 1}`
-  return `Measures ${measures[0] + 1}–${measures[measures.length - 1] + 1}`
+  return `Measures ${Math.min(...measures) + 1}–${Math.max(...measures) + 1}`
 }
 
 function formatIsolateReason(spot: SectionAnalysis): string {
@@ -225,7 +229,12 @@ export function buildPolishRound(
   if (rough.length === 0) return null
 
   const selected = [...rough]
-    .sort((a, b) => b.issueScore - a.issueScore || a.sectionIndex - b.sectionIndex)
+    .sort(
+      (a, b) =>
+        b.issueScore - a.issueScore ||
+        (b.wrongOrMissedCount + b.hesitationCount) - (a.wrongOrMissedCount + a.hesitationCount) ||
+        a.sectionIndex - b.sectionIndex,
+    )
     .slice(0, MAX_POLISH_SPOTS)
 
   const steps: PolishStep[] = []

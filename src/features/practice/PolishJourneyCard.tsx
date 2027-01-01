@@ -25,7 +25,7 @@ export function PolishJourneyCard({
   const progressPct = Math.round(polishProgressFraction(round) * 100)
 
   return (
-    <section className="card practice-journey" aria-label="Polish round progress">
+    <section className="card practice-journey" aria-label="Polish round">
       <div className="journey-top">
         <div className="journey-summary">
           <strong>{round.roundNumber > 1 ? `Polish round ${round.roundNumber}` : 'Polish round'}</strong>
@@ -44,7 +44,7 @@ export function PolishJourneyCard({
         className="journey-progress"
         value={progressPct}
         max={100}
-        aria-label="Polish round progress"
+        aria-label="Overall polish round progress"
       />
 
       <ol className="journey-sections" role="list" aria-label="Polish steps">

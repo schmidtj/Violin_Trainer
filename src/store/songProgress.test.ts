@@ -199,6 +199,7 @@ describe('songProgress', () => {
 
     const dismissed = dismissPolishRound(loaded, 99)
     expect(dismissed.polishRound).toBeUndefined()
+    expect('polishRound' in dismissed).toBe(false)
     expect(dismissed).toMatchObject({
       songId: twinkle.id,
       stageIndex: 1,

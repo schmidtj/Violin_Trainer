@@ -184,6 +184,7 @@ export type ResultCard =
       stepLabel: string
       repsDone: number
       repsRequired: number
+      replaying?: boolean
     }
   | {
       kind: 'song'

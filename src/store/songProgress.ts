@@ -91,7 +91,8 @@ export function normalizeSongProgress(
 
 /** Clears the active or completed Polish Round without touching the section ladder frontier. */
 export function dismissPolishRound(progress: SongProgress, now: number): SongProgress {
-  return { ...progress, polishRound: undefined, updatedAt: now }
+  const { polishRound: _dismissed, ...rest } = progress
+  return { ...rest, updatedAt: now }
 }
 
 export type SectionStatus = 'done' | 'current' | 'locked'

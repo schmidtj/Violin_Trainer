@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MicPermissionError, startMicrophone } from '../../audio/microphone'
+import { playMelody } from '../../audio/synth'
 import { midi } from '../../music/pitch'
 import type { NoteResult } from '../../music/results'
 import { buildSongPlan } from '../../music/sections'
@@ -19,7 +20,13 @@ vi.mock('../../audio/microphone', async (importOriginal) => ({
   startMicrophone: vi.fn(),
 }))
 
+vi.mock('../../audio/synth', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../audio/synth')>()),
+  playMelody: vi.fn(() => ({ stop: vi.fn() })),
+}))
+
 const mockMic = vi.mocked(startMicrophone)
+const mockPlayMelody = vi.mocked(playMelody)
 
 beforeAll(() => {
   const box = { x: 0, y: 0, width: 16, height: 16, top: 0, left: 0, right: 16, bottom: 16, toJSON: () => ({}) }
@@ -36,6 +43,8 @@ beforeEach(async () => {
   await loadProfile()
   mockMic.mockReset()
   mockMic.mockResolvedValue({ stop: () => {}, sampleRate: 48000 })
+  mockPlayMelody.mockReset()
+  mockPlayMelody.mockReturnValue({ stop: vi.fn() })
 })
 
 afterEach(cleanup)
@@ -396,6 +405,28 @@ describe('PracticePage', () => {
       expect(done?.polishRound).toBeUndefined()
       expect(done?.completed).toBe(true)
     })
+
+    // Listen first on the polishedClean results card exits polish mode cleanly into full-song wait mode
+    fireEvent.click(screen.getByRole('button', { name: '👂 Listen first' }))
+    expect(mockPlayMelody).toHaveBeenCalledTimes(1)
+    expect(mockPlayMelody.mock.calls[0][0]).toHaveLength(42)
+    expect(container.querySelectorAll('.practice-staff [data-playable]')).toHaveLength(42)
+    expect(screen.queryByRole('list', { name: 'Polish steps' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: '⏹ Stop the music' }))
+    expect(screen.getByRole('radio', { name: /Learn step by step/ })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByText('Stage 3 of 3: Full song')).toBeInTheDocument()
+    expect(container.querySelectorAll('.practice-staff [data-playable]')).toHaveLength(42)
+    expect(container.querySelector('.practice-reps')).toBeNull()
+    await startPlaying()
+    play('E')
+    expect(paintOf(container, 0)).toBe('current')
+    play('A', 'A', 'E', 'E')
+    fireEvent.click(screen.getByRole('button', { name: '⏹ Stop' }))
+    await waitFor(async () => {
+      const attempts = await db.songAttempts.orderBy('startedAt').toArray()
+      expect(attempts.at(-1)?.mode).toBe('wait')
+    })
   })
 
   it('creates Round 2 with before/after improvement when polish full-song check-in still has rough spots', async () => {
@@ -441,6 +472,56 @@ describe('PracticePage', () => {
     expect(await screen.findByText("I'm listening! 👂")).toBeInTheDocument()
     expect(container.querySelectorAll('.practice-staff [data-playable]')).toHaveLength(42)
     expect(container.querySelector('.practice-reps')).toBeNull()
+    play('E')
+    expect(paintOf(container, 0)).toBe('current')
+    play('A', 'A', 'E', 'E')
+    fireEvent.click(screen.getByRole('button', { name: '⏹ Stop' }))
+    await waitFor(async () => {
+      const attempts = await db.songAttempts.orderBy('startedAt').toArray()
+      expect(attempts.at(-1)?.mode).toBe('wait')
+    })
+  })
+
+  it('exits polish mode cleanly when clicking Listen first on the Round 2 results card', async () => {
+    const twinkle = BUILTIN_SONGS.find((s) => s.id === 'twinkle')!
+    const plan = buildSongPlan(twinkle)
+    const baseRound = makeTwinkleRound([4, 28])
+    const readySteps = baseRound.steps.map((s) =>
+      s.kind === 'full-song' ? s : { ...s, repsDone: s.repsRequired, completed: true },
+    )
+    const fullIndex = readySteps.findIndex((s) => s.kind === 'full-song')
+    await saveSongProgress({
+      songId: twinkle.id,
+      structureKey: plan.structureKey,
+      stageIndex: 2,
+      sectionIndex: 0,
+      repsDone: 0,
+      completed: true,
+      polishRound: { ...baseRound, steps: readySteps, currentStepIndex: fullIndex },
+      updatedAt: 1,
+    })
+
+    const { container } = await openTwinkle()
+    await startPlaying()
+    // Fix Measure 9, only stumble once in Measure 2 -> triggers Round 2
+    play('A', 'A', 'E', 'E', 'G', 'F#', 'F#', 'E', ...TWINKLE_FULL.slice(7))
+    expect(await screen.findByRole('button', { name: '✨ Start Round 2 (1 spot)' })).toBeInTheDocument()
+
+    // Click Listen first on the Round 2 results card
+    fireEvent.click(screen.getByRole('button', { name: '👂 Listen first' }))
+    expect(mockPlayMelody).toHaveBeenCalledTimes(1)
+    expect(mockPlayMelody.mock.calls[0][0]).toHaveLength(42)
+    expect(container.querySelectorAll('.practice-staff [data-playable]')).toHaveLength(42)
+    expect(screen.queryByRole('list', { name: 'Polish steps' })?.querySelector('[aria-current="step"]') ?? null).toBeNull()
+
+    // Stopping the demo leaves the user in the full-song fallback mode, not ghost/loop polish mode
+    fireEvent.click(screen.getByRole('button', { name: '⏹ Stop the music' }))
+    expect(screen.getByRole('radio', { name: /Learn step by step/ })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByText('Stage 3 of 3: Full song')).toBeInTheDocument()
+    expect(container.querySelectorAll('.practice-staff [data-playable]')).toHaveLength(42)
+    expect(container.querySelector('.practice-reps')).toBeNull()
+
+    await startPlaying()
     play('E')
     expect(paintOf(container, 0)).toBe('current')
     play('A', 'A', 'E', 'E')

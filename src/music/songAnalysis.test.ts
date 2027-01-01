@@ -150,6 +150,23 @@ describe('analyzeRunBySection', () => {
     expect(analysis[1].hesitationCount).toBe(1)
     expect(analysis[1].primaryReason).toBe('hesitations')
   })
+
+  it('orders troubleMeasures by issue count descending, then measure index ascending', () => {
+    const results = cleanResultsFor(twinkle)
+    // Section 0 covers measure 0 (notes 0..3) and measure 1 (notes 4..6)
+    results[0] = { ...results[0], verdict: 'out-of-tune', cents: 25 }
+    results[4] = { ...results[4], verdict: 'wrong-note', played: midi(70), cents: null, wrongTries: [midi(70)] }
+    results[5] = { ...results[5], verdict: 'wrong-note', played: midi(70), cents: null, wrongTries: [midi(70)] }
+    results[6] = { ...results[6], verdict: 'wrong-note', played: midi(70), cents: null, wrongTries: [midi(70)] }
+
+    const analysis = analyzeRunBySection(twinkle, plan, results)
+    expect(analysis[0].troubleMeasures).toEqual([1, 0])
+
+    const round = buildPolishRound(twinkle, plan, results, { now: 1000, sourceMode: 'wait' })!
+    const iso = round.steps.find((s) => s.kind === 'isolate')!
+    expect(iso.troubleMeasures).toEqual([1, 0])
+    expect(iso.reason).toContain('Measures 1–2')
+  })
 })
 
 describe('buildPolishRound', () => {
@@ -251,6 +268,41 @@ describe('buildPolishRound', () => {
     const isolates = round.steps.filter((s) => s.kind === 'isolate')
     expect(isolates).toHaveLength(MAX_POLISH_SPOTS)
     expect(isolates.map((s) => s.sectionIndex)).toEqual([5, 2, 1])
+  })
+
+  it('breaks issueScore ties by wrongOrMissedCount + hesitationCount before sectionIndex', () => {
+    const shortSong = songFromSpec('A4:q A4:q E5:q E5:q | F#5:q F#5:q E5:h | D5:q D5:q C#5:q C#5:q | B4:q B4:q A4:h')
+    const shortPlan = buildSongPlan(shortSong)
+    expect(shortPlan.stages).toHaveLength(2)
+
+    const shortResults = cleanResultsFor(shortSong)
+    // Section 0 (notes 0..6): 3 out-of-tune -> issueScore 3, wrong+hesitation 0
+    shortResults[0] = { ...shortResults[0], verdict: 'out-of-tune', cents: 25 }
+    shortResults[1] = { ...shortResults[1], verdict: 'out-of-tune', cents: 25 }
+    shortResults[2] = { ...shortResults[2], verdict: 'out-of-tune', cents: 25 }
+    // Section 1 (notes 7..13): 1 wrong-note -> issueScore 3, wrong+hesitation 1
+    shortResults[7] = { ...shortResults[7], verdict: 'wrong-note', played: midi(70), cents: null, wrongTries: [midi(70)] }
+
+    const shortRound = buildPolishRound(shortSong, shortPlan, shortResults, { now: 1000, sourceMode: 'wait' })!
+    expect(shortRound.steps.filter((s) => s.kind === 'isolate').map((s) => s.sectionIndex)).toEqual([1, 0])
+
+    // On Twinkle with 4 rough sections, the tie-breaker determines the 3rd selected spot
+    const twinkleResults = cleanResultsFor(twinkle)
+    // Section 1 & 2: issueScore 6 each
+    twinkleResults[7] = { ...twinkleResults[7], verdict: 'wrong-note', played: midi(70), cents: null, wrongTries: [midi(70)] }
+    twinkleResults[8] = { ...twinkleResults[8], verdict: 'wrong-note', played: midi(70), cents: null, wrongTries: [midi(70)] }
+    twinkleResults[14] = { ...twinkleResults[14], verdict: 'wrong-note', played: midi(70), cents: null, wrongTries: [midi(70)] }
+    twinkleResults[15] = { ...twinkleResults[15], verdict: 'wrong-note', played: midi(70), cents: null, wrongTries: [midi(70)] }
+    // Section 0 (earlier): 3 out-of-tune -> issueScore 3, wrong+hesitation 0
+    twinkleResults[0] = { ...twinkleResults[0], verdict: 'out-of-tune', cents: 25 }
+    twinkleResults[1] = { ...twinkleResults[1], verdict: 'out-of-tune', cents: 25 }
+    twinkleResults[2] = { ...twinkleResults[2], verdict: 'out-of-tune', cents: 25 }
+    // Section 4 (later): 1 wrong-note -> issueScore 3, wrong+hesitation 1
+    twinkleResults[28] = { ...twinkleResults[28], verdict: 'wrong-note', played: midi(70), cents: null, wrongTries: [midi(70)] }
+
+    const twinkleRound = buildPolishRound(twinkle, twinklePlan, twinkleResults, { now: 1000, sourceMode: 'wait' })!
+    expect(twinkleRound.sourceRoughCount).toBe(4)
+    expect(twinkleRound.steps.filter((s) => s.kind === 'isolate').map((s) => s.sectionIndex)).toEqual([1, 2, 4])
   })
 
   it('works cleanly on 4-stage songs like Lightly Row', () => {

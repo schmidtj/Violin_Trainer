@@ -130,14 +130,18 @@ export function ResultsCard({
   if (card.kind === 'polish-paused') {
     const remaining = Math.max(0, card.repsRequired - card.repsDone)
     return (
-      <section className="card practice-results" aria-label="Polish progress saved">
+      <section
+        className="card practice-results"
+        aria-label={card.replaying ? 'Polish replay paused' : 'Polish progress saved'}
+      >
         <StarRow stars={card.repsDone} of={card.repsRequired} />
         <h2>
           Nice work on {card.stepLabel}! ({card.repsDone} of {card.repsRequired})
         </h2>
         <p className="practice-tip">
-          Your progress is saved. {remaining === 1 ? '1 more good play' : `${remaining} more good plays`} to finish this
-          step!
+          {card.replaying
+            ? 'Nice replay! Press Keep going to run it through again.'
+            : `Your progress is saved. ${remaining === 1 ? '1 more good play' : `${remaining} more good plays`} to finish this step!`}
         </p>
         <div className="practice-results-actions">
           <button onClick={onAgain}>🎻 Keep going</button>

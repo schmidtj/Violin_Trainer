@@ -255,6 +255,7 @@ function SongPractice({
               stepLabel,
               repsDone: phase.repsDone,
               repsRequired: currentPolishStep.repsRequired,
+              ...(currentPolishStep.completed ? { replaying: true } : {}),
             },
           })
         } else {
@@ -650,7 +651,21 @@ function SongPractice({
     )
   }
 
+  function polishFullSongFallback(): Setup {
+    return practice.polishRound?.sourceMode === 'play-through'
+      ? { mode: 'play-through' }
+      : plan.stages.length > 0
+        ? { mode: 'guided', stageIndex: plan.stages.length - 1, sectionIndex: 0 }
+        : { mode: 'play-through' }
+  }
+
   function listenFirst() {
+    if (setup.mode === 'polish' && showingSongResults) {
+      const notesToPlay = follower.notes
+      send({ type: 'setup', setup: polishFullSongFallback(), polishRound: undefined })
+      playDemoNotes(notesToPlay)
+      return
+    }
     playDemoNotes(follower.notes)
   }
 
@@ -661,7 +676,7 @@ function SongPractice({
   }
 
   function listenPolishStep(stepIndex: number) {
-    if (!activePolishRound) return
+    if (!activePolishRound || !isPolishStepUnlocked(activePolishRound, stepIndex)) return
     const nextSetup: Setup = { mode: 'polish', stepIndex }
     send({ type: 'setup', setup: nextSetup, polishRound: activePolishRound })
     playDemoNotes(practiceNotes(allNotes, plan, nextSetup, activePolishRound))
@@ -987,13 +1002,7 @@ function SongPractice({
             card={phase.card}
             onAgain={() => {
               if (setup.mode === 'polish' && showingSongResults) {
-                const fallback: Setup =
-                  practice.polishRound?.sourceMode === 'play-through'
-                    ? { mode: 'play-through' }
-                    : plan.stages.length > 0
-                      ? { mode: 'guided', stageIndex: plan.stages.length - 1, sectionIndex: 0 }
-                      : { mode: 'play-through' }
-                listen(fallback, null)
+                listen(polishFullSongFallback(), null)
                 return
               }
               listen(undefined, setup.mode === 'polish' ? activePolishRound : undefined)
