@@ -6,7 +6,7 @@ import type { ListenerStatus } from '../../audio/useListener'
 import { Fingerboard, type FingerMark } from '../../components/Fingerboard'
 import { Staff } from '../../components/Staff'
 import { TuningMeter } from '../../components/TuningMeter'
-import type { NoteVerdict } from '../../music/results'
+import type { NoteResult, NoteVerdict } from '../../music/results'
 import {
   buildSongPlan,
   shortSectionForMeasure,
@@ -15,6 +15,17 @@ import {
 } from '../../music/sections'
 import type { SkillId } from '../../music/skills'
 import { playableNotes, type PlayableNote, type Song } from '../../music/song'
+import {
+  advancePolishRep,
+  buildPolishRound,
+  checkPolishRep,
+  findPolishStepForMeasure,
+  isPolishStepUnlocked,
+  polishStepLabel,
+  remainingPolishDrillSteps,
+  savePolishPartialReps,
+  type PolishRound,
+} from '../../music/songAnalysis'
 import { BUILTIN_SONGS } from '../../songs/library'
 import { useAllSongs } from '../../songs/useSongs'
 import type { SongAttempt, SongProgress } from '../../store/db'
@@ -23,6 +34,7 @@ import { useProfile } from '../../store/profile'
 import { checkAndApplyUnlocks } from '../../store/progression'
 import {
   advanceSongProgress,
+  dismissPolishRound,
   overallProgressFraction,
   resetSongProgress,
   saveSongProgress,
@@ -34,7 +46,9 @@ import { Celebration } from '../shared/Celebration'
 import { SimPanel } from '../shared/SimPanel'
 import { useNoteInput } from '../shared/useNoteInput'
 import { coach, targetPlacement, targetWords } from './coaching'
+import { PolishJourneyCard } from './PolishJourneyCard'
 import {
+  activePolishStep,
   activeSection,
   activeStage,
   attemptFrom,
@@ -46,6 +60,7 @@ import {
   repMilestoneText,
   type MicTrouble,
   type Phase,
+  type PolishOffer,
   type Setup,
 } from './practiceState'
 import { ResultsCard, StarRow } from './ResultsCard'
@@ -97,6 +112,22 @@ async function saveAttempt(attempt: SongAttempt): Promise<SkillId | null> {
   return checkAndApplyUnlocks(BUILTIN_SONGS)
 }
 
+function buildPolishOffer(round: PolishRound, plan: SongPlan): PolishOffer {
+  const spots = round.steps.flatMap((step, stepIndex) => {
+    if (step.kind !== 'isolate') return []
+    const section = plan.stages[step.stageIndex]?.sections[step.sectionIndex]
+    const measure = step.troubleMeasures[0] ?? section?.measureRange[0] ?? 0
+    return [{ stepIndex, label: polishStepLabel(step, plan), measure }]
+  })
+  return {
+    roundNumber: round.roundNumber,
+    spotCount: spots.length,
+    totalRoughCount: round.sourceRoughCount,
+    ...(round.previousRoughCount !== undefined ? { previousRoughCount: round.previousRoughCount } : {}),
+    spots,
+  }
+}
+
 function SongPractice({
   song,
   plan,
@@ -111,6 +142,15 @@ function SongPractice({
   const allNotes = useMemo(() => playableNotes(song), [song])
   const [progress, setProgress] = useState<SongProgress>(initialProgress)
   const [practice, send] = useReducer(practiceReducer, undefined, () => {
+    if (initialProgress.polishRound && !initialProgress.polishRound.completed) {
+      return initPractice(
+        allNotes,
+        plan,
+        { mode: 'polish', stepIndex: initialProgress.polishRound.currentStepIndex },
+        centsTolerance,
+        initialProgress.polishRound,
+      )
+    }
     const initialSetup: Setup =
       plan.stages.length > 0
         ? { mode: 'guided', stageIndex: initialProgress.stageIndex, sectionIndex: initialProgress.sectionIndex }
@@ -122,6 +162,7 @@ function SongPractice({
   const [unlocked, setUnlocked] = useState<SkillId | null>(null)
   const [heldNote, setHeldNote] = useState<DetectedNote | null>(null)
   const playback = useRef<Playback | null>(null)
+  const lastPartialResultsRef = useRef<readonly NoteResult[] | null>(null)
   const [params] = useSearchParams()
   const simulating = import.meta.env.DEV && params.has('sim')
 
@@ -153,9 +194,24 @@ function SongPractice({
   useEffect(() => () => playback.current?.stop(), [])
 
   const { setup, follower } = practice
-  const stage = activeStage(plan, setup)
-  const section = activeSection(plan, setup)
-  const isMultiRepSection = setup.mode === 'guided' && stage !== undefined && stage.sections.length > 1
+  const activePolishRound =
+    progress.polishRound && !progress.polishRound.completed ? progress.polishRound : undefined
+  const showingSongResults = phase.name === 'results' && phase.card.kind === 'song'
+  const showingPolishOffer =
+    phase.name === 'results' && phase.card.kind === 'song' && phase.card.polishOffer !== undefined
+  const effectivePolishRound =
+    setup.mode === 'polish'
+      ? showingSongResults
+        ? practice.polishRound
+        : (activePolishRound ?? practice.polishRound)
+      : activePolishRound
+  const polishStep = activePolishStep(effectivePolishRound, setup)
+  const stage = activeStage(plan, setup, effectivePolishRound)
+  const section = activeSection(plan, setup, effectivePolishRound)
+  const isPolishDrill =
+    setup.mode === 'polish' && polishStep !== undefined && polishStep.kind !== 'full-song'
+  const isMultiRepSection =
+    (setup.mode === 'guided' && stage !== undefined && stage.sections.length > 1) || isPolishDrill
   const isFrontier =
     setup.mode === 'guided' &&
     !progress.completed &&
@@ -178,6 +234,121 @@ function SongPractice({
     const now = Date.now()
     const currentFollower = currentPractice.follower
     const done = attemptFrom(currentPractice, song.id, phase.repStartedAt, now)
+    const currentRound = activePolishRound ?? currentPractice.polishRound
+    const currentPolishStep = activePolishStep(currentRound, currentPractice.setup)
+
+    if (currentPractice.setup.mode === 'polish' && currentRound && currentPolishStep && currentPolishStep.kind !== 'full-song') {
+      const stepIndex = currentPractice.setup.stepIndex
+      const stepLabel = polishStepLabel(currentPolishStep, plan)
+      if (currentFollower.status !== 'finished' || !done) {
+        if (done) save(done.attempt)
+        if (phase.repsDone > 0) {
+          if (!currentPolishStep.completed) {
+            const updatedRound = savePolishPartialReps(currentRound, stepIndex, phase.repsDone, now)
+            persistProgress({ ...progress, polishRound: updatedRound, updatedAt: now })
+          }
+          go({
+            type: 'finished',
+            card: {
+              kind: 'polish-paused',
+              stepIndex,
+              stepLabel,
+              repsDone: phase.repsDone,
+              repsRequired: currentPolishStep.repsRequired,
+              ...(currentPolishStep.completed ? { replaying: true } : {}),
+            },
+          })
+        } else {
+          go({ type: 'stop' })
+        }
+        return
+      }
+
+      save(done.attempt)
+
+      const check = checkPolishRep(currentPolishStep.kind, currentFollower.results)
+      if (!check.passed) {
+        go({
+          type: 'rep-progress',
+          repsDone: phase.repsDone,
+          repNote: {
+            tone: 'retry',
+            text:
+              check.reason === 'wrong-note'
+                ? 'Almost! Play every note right on the first try.'
+                : 'Almost! Play that section once more smoothly.',
+          },
+          at: now,
+        })
+        send({ type: 'restart' })
+        return
+      }
+
+      if (currentPolishStep.completed) {
+        // Replaying an already-completed drill: track transient reps in phase state without mutating saved progress.
+        const nextRepsDone = phase.repsDone + 1
+        if (nextRepsDone < currentPolishStep.repsRequired) {
+          go({
+            type: 'rep-progress',
+            repsDone: nextRepsDone,
+            repNote: { tone: 'good', text: repMilestoneText(nextRepsDone, currentPolishStep.repsRequired) },
+            at: now,
+          })
+          send({ type: 'restart' })
+          return
+        }
+        const outcome = advancePolishRep(currentRound, stepIndex, now)
+        const nextStepIndex = outcome.kind === 'step-done' ? outcome.nextStepIndex : currentRound.currentStepIndex
+        const nextStep = outcome.round.steps[nextStepIndex] ?? currentPolishStep
+        go({
+          type: 'finished',
+          card: {
+            kind: 'polish-step-done',
+            stepIndex,
+            stepKind: currentPolishStep.kind,
+            stepLabel,
+            nextStepIndex,
+            nextStepLabel: polishStepLabel(nextStep, plan),
+            nextStepKind: nextStep.kind,
+            repsRequired: currentPolishStep.repsRequired,
+            stars: done.summary.stars,
+          },
+        })
+        return
+      }
+
+      const outcome = advancePolishRep(currentRound, stepIndex, now)
+      persistProgress({ ...progress, polishRound: outcome.round, updatedAt: now })
+      if (outcome.kind === 'rep') {
+        send({ type: 'setup', setup: currentPractice.setup, polishRound: outcome.round })
+        go({
+          type: 'rep-progress',
+          repsDone: outcome.repsDone,
+          repNote: { tone: 'good', text: repMilestoneText(outcome.repsDone, outcome.repsRequired) },
+          at: now,
+        })
+        return
+      }
+      if (outcome.kind === 'step-done') {
+        const nextStep = outcome.round.steps[outcome.nextStepIndex]
+        go({
+          type: 'finished',
+          card: {
+            kind: 'polish-step-done',
+            stepIndex,
+            stepKind: currentPolishStep.kind,
+            stepLabel,
+            nextStepIndex: outcome.nextStepIndex,
+            nextStepLabel: polishStepLabel(nextStep, plan),
+            nextStepKind: nextStep.kind,
+            repsRequired: currentPolishStep.repsRequired,
+            stars: done.summary.stars,
+          },
+        })
+        return
+      }
+      return
+    }
 
     if (isMultiRepSection && stage && section) {
       if (currentFollower.status !== 'finished' || !done) {
@@ -315,7 +486,7 @@ function SongPractice({
       }
     }
 
-    // Full-song stage (guided wait) or full-song play-through
+    // Full-song stage (guided wait), full-song play-through, or polish full-song check-in
     if (!done) {
       go({ type: 'stop' })
       return
@@ -323,16 +494,73 @@ function SongPractice({
     save(done.attempt)
     const finishedSong = currentFollower.status === 'finished'
     let finishedLadder = false
-    if (setup.mode === 'guided' && finishedSong && stage && section && isCleanRep(currentFollower.results)) {
-      if (isFrontier) {
-        const outcome = advanceSongProgress(progress, plan, stage.index, section.index, now)
-        persistProgress(outcome.progress)
+    let nextProgress = progress
+    if (finishedSong && isCleanRep(currentFollower.results)) {
+      if (
+        !progress.completed &&
+        progress.stageIndex === plan.stages.length - 1 &&
+        (setup.mode === 'guided' || setup.mode === 'polish')
+      ) {
+        const lastStage = plan.stages[plan.stages.length - 1]
+        const outcome = advanceSongProgress(progress, plan, lastStage.index, 0, now)
+        nextProgress = outcome.progress
+        finishedLadder = true
+      } else if (setup.mode === 'guided' && stage && section) {
+        finishedLadder = true
       }
-      finishedLadder = true
     }
+
+    if (finishedSong) {
+      lastPartialResultsRef.current = null
+      const prevRound =
+        progress.polishRound && !progress.polishRound.completed ? progress.polishRound : undefined
+      const sourceMode: 'wait' | 'play-through' =
+        setup.mode === 'play-through'
+          ? 'play-through'
+          : setup.mode === 'polish'
+            ? (prevRound?.sourceMode ?? 'wait')
+            : 'wait'
+      const nextPolish = buildPolishRound(song, plan, currentFollower.results, {
+        now,
+        sourceMode,
+        previousRoughCount: prevRound?.sourceRoughCount,
+        previousRoundNumber: prevRound?.roundNumber,
+      })
+      if (nextPolish) {
+        persistProgress({ ...nextProgress, polishRound: nextPolish, updatedAt: now })
+        go({
+          type: 'finished',
+          card: {
+            kind: 'song',
+            summary: done.summary,
+            partial: false,
+            finishedLadder,
+            polishOffer: buildPolishOffer(nextPolish, plan),
+          },
+        })
+        return
+      }
+      const cleared = dismissPolishRound(nextProgress, now)
+      if (prevRound || nextProgress !== progress) {
+        persistProgress(cleared)
+      }
+      go({
+        type: 'finished',
+        card: {
+          kind: 'song',
+          summary: done.summary,
+          partial: false,
+          finishedLadder,
+          ...(prevRound ? { polishedClean: { previousRoughCount: prevRound.sourceRoughCount } } : {}),
+        },
+      })
+      return
+    }
+
+    lastPartialResultsRef.current = currentFollower.results.slice(0, currentFollower.position)
     go({
       type: 'finished',
-      card: { kind: 'song', summary: done.summary, partial: !finishedSong, finishedLadder },
+      card: { kind: 'song', summary: done.summary, partial: true, finishedLadder: false },
     })
   }
 
@@ -341,7 +569,18 @@ function SongPractice({
     playback.current = null
   }
 
-  function startingRepsFor(targetSetup: Setup): { repsDone: number; repsRequired: number } {
+  function startingRepsFor(
+    targetSetup: Setup,
+    targetPolishRound: PolishRound | undefined,
+  ): { repsDone: number; repsRequired: number } {
+    if (targetSetup.mode === 'polish') {
+      const step = activePolishStep(targetPolishRound, targetSetup)
+      if (!step || step.kind === 'full-song') return { repsDone: 0, repsRequired: 1 }
+      return {
+        repsDone: step.completed ? 0 : step.repsDone,
+        repsRequired: step.repsRequired,
+      }
+    }
     if (targetSetup.mode !== 'guided') return { repsDone: 0, repsRequired: 1 }
     const targetStage = plan.stages[targetSetup.stageIndex]
     if (!targetStage) return { repsDone: 0, repsRequired: 1 }
@@ -355,21 +594,44 @@ function SongPractice({
     }
   }
 
-  function listen(next?: Setup) {
+  function listen(next?: Setup, nextPolishRound?: PolishRound | null) {
     // Only ever called from click handlers; the purity rule can't see that through the results card props.
     // oxlint-disable-next-line react/purity
     const now = Date.now()
     stopDemo()
+    lastPartialResultsRef.current = null
     const targetSetup = next ?? setup
-    send(next ? { type: 'setup', setup: next } : { type: 'restart' })
-    const { repsDone, repsRequired } = startingRepsFor(targetSetup)
+    const resolvedRound =
+      nextPolishRound === null
+        ? undefined
+        : nextPolishRound !== undefined
+          ? nextPolishRound
+          : targetSetup.mode === 'polish'
+            ? activePolishRound
+            : undefined
+    if (next) {
+      send(
+        nextPolishRound !== undefined
+          ? { type: 'setup', setup: next, polishRound: resolvedRound }
+          : { type: 'setup', setup: next },
+      )
+    } else if (nextPolishRound !== undefined) {
+      send({ type: 'setup', setup: targetSetup, polishRound: resolvedRound })
+    } else {
+      send({ type: 'restart' })
+    }
+    const { repsDone, repsRequired } = startingRepsFor(targetSetup, resolvedRound)
     go({ type: 'listen', at: now, repsDone, repsRequired })
   }
 
-  function choose(next: Setup) {
+  function choose(next: Setup, nextPolishRound?: PolishRound) {
     stopDemo()
     if (phase.name !== 'idle') go({ type: 'stop' })
-    send({ type: 'setup', setup: next })
+    send(
+      nextPolishRound !== undefined
+        ? { type: 'setup', setup: next, polishRound: nextPolishRound }
+        : { type: 'setup', setup: next },
+    )
   }
 
   function playDemoNotes(notes: readonly PlayableNote[]) {
@@ -389,7 +651,21 @@ function SongPractice({
     )
   }
 
+  function polishFullSongFallback(): Setup {
+    return practice.polishRound?.sourceMode === 'play-through'
+      ? { mode: 'play-through' }
+      : plan.stages.length > 0
+        ? { mode: 'guided', stageIndex: plan.stages.length - 1, sectionIndex: 0 }
+        : { mode: 'play-through' }
+  }
+
   function listenFirst() {
+    if (setup.mode === 'polish' && showingSongResults) {
+      const notesToPlay = follower.notes
+      send({ type: 'setup', setup: polishFullSongFallback(), polishRound: undefined })
+      playDemoNotes(notesToPlay)
+      return
+    }
     playDemoNotes(follower.notes)
   }
 
@@ -397,6 +673,26 @@ function SongPractice({
     const nextSetup: Setup = { mode: 'guided', stageIndex, sectionIndex }
     send({ type: 'setup', setup: nextSetup })
     playDemoNotes(practiceNotes(allNotes, plan, nextSetup))
+  }
+
+  function listenPolishStep(stepIndex: number) {
+    if (!activePolishRound || !isPolishStepUnlocked(activePolishRound, stepIndex)) return
+    const nextSetup: Setup = { mode: 'polish', stepIndex }
+    send({ type: 'setup', setup: nextSetup, polishRound: activePolishRound })
+    playDemoNotes(practiceNotes(allNotes, plan, nextSetup, activePolishRound))
+  }
+
+  function handleDismissPolish() {
+    stopDemo()
+    if (phase.name !== 'idle') go({ type: 'stop' })
+    // oxlint-disable-next-line react/purity
+    const now = Date.now()
+    persistProgress(dismissPolishRound(progress, now))
+    const nextSetup: Setup =
+      plan.stages.length > 0
+        ? { mode: 'guided', stageIndex: progress.stageIndex, sectionIndex: progress.sectionIndex }
+        : { mode: 'play-through' }
+    send({ type: 'setup', setup: nextSetup, polishRound: undefined })
   }
 
   function handleStartOver() {
@@ -407,7 +703,11 @@ function SongPractice({
     resetSongProgress(song.id, plan, now)
       .then((fresh) => {
         setProgress(fresh)
-        send({ type: 'setup', setup: { mode: 'guided', stageIndex: 0, sectionIndex: 0 } })
+        send({
+          type: 'setup',
+          setup: { mode: 'guided', stageIndex: 0, sectionIndex: 0 },
+          polishRound: undefined,
+        })
       })
       .catch((err: unknown) => console.error('Could not reset song progress', err))
   }
@@ -456,9 +756,13 @@ function SongPractice({
   const displayedReps =
     phase.name === 'listening'
       ? phase.repsDone
-      : isFrontier
-        ? progress.repsDone
-        : 0
+      : isPolishDrill && polishStep
+        ? polishStep.completed
+          ? 0
+          : polishStep.repsDone
+        : isFrontier
+          ? progress.repsDone
+          : 0
 
   const progressPct = Math.round(overallProgressFraction(progress, plan) * 100)
   const frontierStage = plan.stages[progress.stageIndex]
@@ -469,9 +773,21 @@ function SongPractice({
     (setup.stageIndex !== progress.stageIndex || setup.sectionIndex !== progress.sectionIndex)
 
   const canTapToShortSection =
-    plan.stages.length > 1 && (setup.mode === 'play-through' || (setup.mode === 'guided' && setup.stageIndex > 0))
+    plan.stages.length > 1 &&
+    setup.mode !== 'polish' &&
+    (setup.mode === 'play-through' || (setup.mode === 'guided' && setup.stageIndex > 0))
+
+  const polishDrillsLeft = activePolishRound ? remainingPolishDrillSteps(activePolishRound) : 0
+  const sectionRepsRequired = isPolishDrill && polishStep ? polishStep.repsRequired : (stage?.repsRequired ?? 1)
+  const sectionHeadingLabel =
+    isPolishDrill && polishStep ? polishStepLabel(polishStep, plan) : section?.label
 
   const sectionGoalCopy = useMemo(() => {
+    if (isPolishDrill && polishStep) {
+      return polishStep.kind === 'isolate'
+        ? `${polishStep.reason} · Play ${polishStep.repsRequired} times right on the first try`
+        : `${polishStep.reason} · Play ${polishStep.repsRequired} times smoothly`
+    }
     if (!stage || !section || stage.sections.length <= 1) return null
     if (!isFrontier) {
       return `Reviewing ${section.label} (${section.noteCount} notes)`
@@ -485,7 +801,7 @@ function SongPractice({
       return `Last part of ${stage.title.toLowerCase()}! Play ${stage.repsRequired} times to unlock ${nextStage.title}`
     }
     return null
-  }, [stage, section, isFrontier, plan.stages])
+  }, [isPolishDrill, polishStep, stage, section, isFrontier, plan.stages])
 
   return (
     <div className="practice">
@@ -510,6 +826,22 @@ function SongPractice({
         >
           <span aria-hidden>🪜</span> Learn step by step
         </button>
+        {activePolishRound && (
+          <button
+            role="radio"
+            aria-checked={setup.mode === 'polish'}
+            className={setup.mode === 'polish' ? 'practice-mode is-on' : 'practice-mode'}
+            onClick={() =>
+              setup.mode !== 'polish' &&
+              choose({ mode: 'polish', stepIndex: activePolishRound.currentStepIndex }, activePolishRound)
+            }
+          >
+            <span aria-hidden>✨</span> Polish latest run{' '}
+            <span className="practice-mode-badge">
+              {polishDrillsLeft > 0 ? `${polishDrillsLeft} left` : 'Full song ready'}
+            </span>
+          </button>
+        )}
         <button
           role="radio"
           aria-checked={setup.mode === 'play-through'}
@@ -519,6 +851,20 @@ function SongPractice({
           <span aria-hidden>🎵</span> Play full song
         </button>
       </div>
+
+      {setup.mode === 'polish' && activePolishRound && (
+        <PolishJourneyCard
+          round={activePolishRound}
+          plan={plan}
+          selectedStepIndex={showingPolishOffer ? -1 : setup.stepIndex}
+          onSelectStep={(stepIndex) => {
+            if (isPolishStepUnlocked(activePolishRound, stepIndex)) {
+              choose({ mode: 'polish', stepIndex }, activePolishRound)
+            }
+          }}
+          onDismiss={handleDismissPolish}
+        />
+      )}
 
       {setup.mode === 'guided' && plan.stages.length > 0 && stage && (
         <section className="card practice-journey" aria-label="Song learning path">
@@ -654,11 +1000,49 @@ function SongPractice({
           </section>
           <ResultsCard
             card={phase.card}
-            onAgain={() => listen()}
+            onAgain={() => {
+              if (setup.mode === 'polish' && showingSongResults) {
+                listen(polishFullSongFallback(), null)
+                return
+              }
+              listen(undefined, setup.mode === 'polish' ? activePolishRound : undefined)
+            }}
             onListen={listenFirst}
             onNextSection={(stageIndex, sectionIndex) => choose({ mode: 'guided', stageIndex, sectionIndex })}
             onListenSection={listenSection}
+            onStartPolish={(stepIndex) => {
+              if (activePolishRound && isPolishStepUnlocked(activePolishRound, stepIndex)) {
+                choose({ mode: 'polish', stepIndex }, activePolishRound)
+              }
+            }}
+            onListenPolishStep={listenPolishStep}
             onPracticeMeasure={(measure) => {
+              if (activePolishRound) {
+                const stepIndex = findPolishStepForMeasure(activePolishRound, plan, measure)
+                if (stepIndex !== null) {
+                  choose({ mode: 'polish', stepIndex }, activePolishRound)
+                  return
+                }
+                const shortIdx = shortSectionForMeasure(plan, measure)
+                if (shortIdx !== null) {
+                  choose({ mode: 'guided', stageIndex: 0, sectionIndex: shortIdx })
+                }
+                return
+              }
+              if (plan.stages.length > 1 && lastPartialResultsRef.current) {
+                // oxlint-disable-next-line react/purity
+                const now = Date.now()
+                const sourceMode: 'wait' | 'play-through' =
+                  setup.mode === 'play-through' ? 'play-through' : 'wait'
+                const round = buildPolishRound(song, plan, lastPartialResultsRef.current, { now, sourceMode })
+                if (round) {
+                  const stepIndex = findPolishStepForMeasure(round, plan, measure) ?? 0
+                  const targetRound: PolishRound = { ...round, currentStepIndex: stepIndex }
+                  persistProgress({ ...progress, polishRound: targetRound, updatedAt: now })
+                  choose({ mode: 'polish', stepIndex }, targetRound)
+                  return
+                }
+              }
               const shortIdx = shortSectionForMeasure(plan, measure)
               if (shortIdx !== null) {
                 listen({ mode: 'guided', stageIndex: 0, sectionIndex: shortIdx })
@@ -671,17 +1055,17 @@ function SongPractice({
         <div className="practice-workspace">
           <div className="practice-main">
             <section className="card practice-controls">
-              {isMultiRepSection && stage && section && (
+              {isMultiRepSection && sectionHeadingLabel && (
                 <div className="practice-section-bar">
                   <div className="practice-section-heading">
-                    <span className="practice-section-tag">{section.label}</span>
+                    <span className="practice-section-tag">{sectionHeadingLabel}</span>
                     {sectionGoalCopy && <span className="practice-section-goal">{sectionGoalCopy}</span>}
                   </div>
                   <span
                     className="practice-reps"
-                    aria-label={`${displayedReps} of ${stage.repsRequired} plays`}
+                    aria-label={`${displayedReps} of ${sectionRepsRequired} plays`}
                   >
-                    <StarRow stars={displayedReps} of={stage.repsRequired} />
+                    <StarRow stars={displayedReps} of={sectionRepsRequired} />
                   </span>
                 </div>
               )}

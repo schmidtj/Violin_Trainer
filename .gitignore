@@ -26,3 +26,6 @@ images/
 *.njsproj
 *.sln
 *.sw?
+
+# Git worktrees
+.worktrees/

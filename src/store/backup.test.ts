@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { midi } from '../music/pitch'
-import { parseMeasures, type SongId } from '../music/song'
+import type { NoteResult } from '../music/results'
+import { buildSongPlan } from '../music/sections'
+import { parseMeasures, playableNotes, type SongId } from '../music/song'
+import { buildPolishRound } from '../music/songAnalysis'
+import { BUILTIN_SONGS } from '../songs/library'
 import { ViolinDb } from './db'
 import { exportBackup, importBackup } from './backup'
 import { DEFAULT_PROFILE } from './profile'
@@ -139,5 +143,97 @@ describe('backup', () => {
     expect(await database.sessions.count()).toBe(0)
     expect(await database.songAttempts.count()).toBe(0)
     expect(await database.userSongs.count()).toBe(0)
+  })
+
+  it('round-trips polishRound in songProgress and imports legacy v1 backups without polishRound', async () => {
+    const twinkle = BUILTIN_SONGS.find((s) => s.id === 'twinkle')!
+    const plan = buildSongPlan(twinkle)
+    const notes = playableNotes(twinkle)
+    const results: NoteResult[] = notes.map((n, i) =>
+      i === 0
+        ? {
+            index: n.index,
+            expected: n.midi,
+            played: midi(n.midi + 1),
+            cents: null,
+            verdict: 'wrong-note',
+            wrongTries: [midi(n.midi + 1)],
+          }
+        : {
+            index: n.index,
+            expected: n.midi,
+            played: n.midi,
+            cents: 0,
+            verdict: 'correct',
+            wrongTries: [],
+          },
+    )
+    const polishRound = buildPolishRound(twinkle, plan, results, {
+      now: 456,
+      sourceMode: 'play-through',
+      previousRoughCount: 3,
+      previousRoundNumber: 1,
+    })!
+    expect(polishRound).not.toBeNull()
+
+    const database = freshDb()
+    await database.songProgress.put({
+      songId: twinkle.id,
+      structureKey: plan.structureKey,
+      stageIndex: 1,
+      sectionIndex: 2,
+      repsDone: 1,
+      completed: false,
+      updatedAt: 500,
+      polishRound,
+    })
+
+    const json = await exportBackup(database)
+    const restored = freshDb()
+    await importBackup(json, restored)
+    expect(await restored.songProgress.get(twinkle.id)).toEqual({
+      songId: twinkle.id,
+      structureKey: plan.structureKey,
+      stageIndex: 1,
+      sectionIndex: 2,
+      repsDone: 1,
+      completed: false,
+      updatedAt: 500,
+      polishRound,
+    })
+
+    // Legacy v1 JSON backup whose songProgress entries omit polishRound
+    const legacyJson = JSON.stringify({
+      version: 1,
+      profile: [],
+      noteCards: [],
+      sessions: [],
+      songAttempts: [],
+      userSongs: [],
+      songProgress: [
+        {
+          songId: twinkle.id,
+          structureKey: plan.structureKey,
+          stageIndex: 0,
+          sectionIndex: 1,
+          repsDone: 2,
+          completed: false,
+          updatedAt: 300,
+        },
+      ],
+    })
+    const legacyRestored = freshDb()
+    await importBackup(legacyJson, legacyRestored)
+    const legacyEntry = await legacyRestored.songProgress.get(twinkle.id)
+    expect(legacyEntry).toEqual({
+      songId: twinkle.id,
+      structureKey: plan.structureKey,
+      stageIndex: 0,
+      sectionIndex: 1,
+      repsDone: 2,
+      completed: false,
+      updatedAt: 300,
+    })
+    expect(legacyEntry?.polishRound).toBeUndefined()
   })
 })
