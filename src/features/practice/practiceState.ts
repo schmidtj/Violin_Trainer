@@ -3,20 +3,28 @@ import type { NoteResult, PracticeMode } from '../../music/results'
 import { accuracy, followerReducer, initFollower, type FollowerEvent, type FollowerState } from '../../music/scoreFollower'
 import { SECTION_REPS, type SongPlan, type SongSection, type SongStage } from '../../music/sections'
 import type { PlayableNote, SongId } from '../../music/song'
+import {
+  smoothnessScore,
+  type PolishRound,
+  type PolishStep,
+  type PolishStepKind,
+} from '../../music/songAnalysis'
 import type { SongAttempt } from '../../store/db'
 
 export type Setup =
   | { mode: 'guided'; stageIndex: number; sectionIndex: number }
+  | { mode: 'polish'; stepIndex: number }
   | { mode: 'play-through' }
 
 export interface Practice {
   allNotes: readonly PlayableNote[]
   plan: SongPlan
   setup: Setup
+  polishRound?: PolishRound
   follower: FollowerState
 }
 
-export type PracticeAction = FollowerEvent | { type: 'setup'; setup: Setup }
+export type PracticeAction = FollowerEvent | { type: 'setup'; setup: Setup; polishRound?: PolishRound }
 
 export const LOOP_REPS = SECTION_REPS
 
@@ -26,24 +34,46 @@ export const MIN_JUDGED_NOTES = 3
 /** Minimum smoothness score (0..1) for a completed section rep to count toward unlocking the next section. */
 export const CLEAN_REP_THRESHOLD = 0.7
 
-export function activeStage(plan: SongPlan, setup: Setup): SongStage | undefined {
-  if (setup.mode !== 'guided') return undefined
-  return plan.stages[setup.stageIndex]
+export function activePolishStep(polishRound: PolishRound | undefined, setup: Setup): PolishStep | undefined {
+  if (setup.mode !== 'polish' || !polishRound) return undefined
+  return polishRound.steps[setup.stepIndex]
 }
 
-export function activeSection(plan: SongPlan, setup: Setup): SongSection | undefined {
-  if (setup.mode !== 'guided') return undefined
-  return plan.stages[setup.stageIndex]?.sections[setup.sectionIndex]
+export function activeStage(plan: SongPlan, setup: Setup, polishRound?: PolishRound): SongStage | undefined {
+  if (setup.mode === 'guided') return plan.stages[setup.stageIndex]
+  if (setup.mode === 'polish') {
+    const step = activePolishStep(polishRound, setup)
+    return step ? plan.stages[step.stageIndex] : undefined
+  }
+  return undefined
 }
 
-export function practiceNotes(allNotes: readonly PlayableNote[], plan: SongPlan, setup: Setup): PlayableNote[] {
-  const section = activeSection(plan, setup)
+export function activeSection(plan: SongPlan, setup: Setup, polishRound?: PolishRound): SongSection | undefined {
+  if (setup.mode === 'guided') return plan.stages[setup.stageIndex]?.sections[setup.sectionIndex]
+  if (setup.mode === 'polish') {
+    const step = activePolishStep(polishRound, setup)
+    return step ? plan.stages[step.stageIndex]?.sections[step.sectionIndex] : undefined
+  }
+  return undefined
+}
+
+export function practiceNotes(
+  allNotes: readonly PlayableNote[],
+  plan: SongPlan,
+  setup: Setup,
+  polishRound?: PolishRound,
+): PlayableNote[] {
+  const section = activeSection(plan, setup, polishRound)
   if (!section) return [...allNotes]
   return allNotes.slice(section.startIndex, section.endIndex + 1)
 }
 
-function followerModeFor(plan: SongPlan, setup: Setup): PracticeMode {
+function followerModeFor(plan: SongPlan, setup: Setup, polishRound?: PolishRound): PracticeMode {
   if (setup.mode === 'play-through') return 'play-through'
+  if (setup.mode === 'polish') {
+    const step = activePolishStep(polishRound, setup)
+    return step?.kind === 'full-song' ? (polishRound?.sourceMode ?? 'wait') : 'loop'
+  }
   const stage = activeStage(plan, setup)
   return stage && stage.sections.length > 1 ? 'loop' : 'wait'
 }
@@ -53,13 +83,15 @@ export function initPractice(
   plan: SongPlan,
   setup: Setup,
   centsTolerance: number,
+  polishRound?: PolishRound,
 ): Practice {
   return {
     allNotes,
     plan,
     setup,
-    follower: initFollower(practiceNotes(allNotes, plan, setup), {
-      mode: followerModeFor(plan, setup),
+    ...(polishRound ? { polishRound } : {}),
+    follower: initFollower(practiceNotes(allNotes, plan, setup, polishRound), {
+      mode: followerModeFor(plan, setup, polishRound),
       centsTolerance,
     }),
   }
@@ -67,26 +99,16 @@ export function initPractice(
 
 export function practiceReducer(state: Practice, action: PracticeAction): Practice {
   if (action.type === 'setup') {
-    return initPractice(state.allNotes, state.plan, action.setup, state.follower.centsTolerance)
+    const polishRound = 'polishRound' in action ? action.polishRound : state.polishRound
+    return initPractice(state.allNotes, state.plan, action.setup, state.follower.centsTolerance, polishRound)
   }
   const follower = followerReducer(state.follower, action)
   return follower === state.follower ? state : { ...state, follower }
 }
 
-/**
- * Smoothness score for a completed section repetition:
- * - First-try in-tune note: 1
- * - Out-of-tune note or right note after a wrong try: 0.5
- * - Wrong or missed note: 0
- */
+/** Smoothness score (0..1) for a completed section repetition. */
 export function cleanRepScore(results: readonly NoteResult[]): number {
-  if (results.length === 0) return 0
-  let points = 0
-  for (const r of results) {
-    if (r.verdict === 'correct' && r.wrongTries.length === 0) points += 1
-    else if (r.verdict === 'correct' || r.verdict === 'out-of-tune') points += 0.5
-  }
-  return points / results.length
+  return smoothnessScore(results)
 }
 
 export function isCleanRep(results: readonly NoteResult[]): boolean {
@@ -98,6 +120,20 @@ export type Stars = AttemptSummary['stars']
 export interface RepNote {
   tone: 'good' | 'retry'
   text: string
+}
+
+export type PolishOfferSpot = {
+  stepIndex: number
+  label: string
+  measure: number
+}
+
+export type PolishOffer = {
+  roundNumber: number
+  spotCount: number
+  totalRoughCount: number
+  previousRoughCount?: number
+  spots: readonly PolishOfferSpot[]
 }
 
 export type ResultCard =
@@ -132,10 +168,30 @@ export type ResultCard =
       repsRequired: number
     }
   | {
+      kind: 'polish-step-done'
+      stepIndex: number
+      stepKind: 'isolate' | 'stitch'
+      stepLabel: string
+      nextStepIndex: number
+      nextStepLabel: string
+      nextStepKind: PolishStepKind
+      repsRequired: number
+      stars: Stars
+    }
+  | {
+      kind: 'polish-paused'
+      stepIndex: number
+      stepLabel: string
+      repsDone: number
+      repsRequired: number
+    }
+  | {
       kind: 'song'
       summary: AttemptSummary
       partial: boolean
       finishedLadder?: boolean
+      polishOffer?: PolishOffer
+      polishedClean?: { previousRoughCount: number }
     }
 
 export type MicTrouble = 'denied' | 'error'
@@ -206,14 +262,17 @@ export function attemptFrom(
   startedAt: number,
   endedAt: number,
 ): { attempt: SongAttempt; summary: AttemptSummary } | null {
-  const { follower, setup, plan } = practice
+  const { follower, setup, plan, polishRound } = practice
   const finished = follower.status === 'finished'
   const results = finished ? follower.results : follower.results.slice(0, follower.position)
   if (results.length === 0 || (!finished && results.length < MIN_JUDGED_NOTES)) return null
   const notes = follower.notes.slice(0, results.length)
-  const stage = activeStage(plan, setup)
-  const section = activeSection(plan, setup)
-  const isPartialSection = setup.mode === 'guided' && stage !== undefined && stage.sections.length > 1
+  const stage = activeStage(plan, setup, polishRound)
+  const section = activeSection(plan, setup, polishRound)
+  const polishStep = activePolishStep(polishRound, setup)
+  const isPartialSection =
+    (setup.mode === 'guided' && stage !== undefined && stage.sections.length > 1) ||
+    (setup.mode === 'polish' && polishStep !== undefined && polishStep.kind !== 'full-song')
   const measures: SongAttempt['measures'] = isPartialSection && section
     ? section.measureRange
     : finished

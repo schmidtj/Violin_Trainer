@@ -103,6 +103,8 @@ export function ResultsCard({
     )
   }
 
+  if (card.kind !== 'song') return null
+
   const { summary, partial, finishedLadder } = card
   return (
     <section className="card practice-results" aria-label="How it went">
