@@ -1,6 +1,7 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import type { SongPlan } from '../music/sections'
 import type { SongId } from '../music/song'
+import type { PolishRound, PolishStep, PolishStepKind } from '../music/songAnalysis'
 import { db, type SongProgress, type ViolinDb } from './db'
 
 export type AdvanceOutcome =
@@ -21,6 +22,49 @@ export function initialSongProgress(songId: SongId, plan: SongPlan, now = 0): So
   }
 }
 
+const POLISH_STEP_KINDS = new Set<PolishStepKind>(['isolate', 'stitch', 'full-song'])
+
+function isValidPolishStepShape(step: PolishStep, plan: SongPlan): boolean {
+  if (!step || typeof step !== 'object') return false
+  if (!POLISH_STEP_KINDS.has(step.kind)) return false
+  if (!Number.isInteger(step.stageIndex) || step.stageIndex < 0 || step.stageIndex >= plan.stages.length) {
+    return false
+  }
+  const stage = plan.stages[step.stageIndex]
+  if (!Number.isInteger(step.sectionIndex) || step.sectionIndex < 0 || step.sectionIndex >= stage.sections.length) {
+    return false
+  }
+  if (typeof step.repsRequired !== 'number' || !Number.isFinite(step.repsRequired) || step.repsRequired < 1) {
+    return false
+  }
+  if (typeof step.repsDone !== 'number' || !Number.isFinite(step.repsDone)) {
+    return false
+  }
+  return true
+}
+
+function normalizePolishRound(round: PolishRound | undefined, plan: SongPlan): PolishRound | undefined {
+  if (!round || typeof round !== 'object') return undefined
+  if (plan.stages.length <= 1) return undefined
+  if (!Array.isArray(round.steps) || round.steps.length === 0) return undefined
+  if (round.sourceMode !== 'wait' && round.sourceMode !== 'play-through') return undefined
+  if (typeof round.currentStepIndex !== 'number' || !Number.isFinite(round.currentStepIndex)) return undefined
+
+  const steps: PolishStep[] = []
+  for (const step of round.steps) {
+    if (!isValidPolishStepShape(step, plan)) return undefined
+    const repsDone = Math.max(0, Math.min(Math.floor(step.repsDone), step.repsRequired))
+    steps.push({ ...step, repsDone })
+  }
+
+  const currentStepIndex = Math.max(0, Math.min(Math.floor(round.currentStepIndex), steps.length - 1))
+  return {
+    ...round,
+    steps,
+    currentStepIndex,
+  }
+}
+
 /** Ensures stored progress still matches the song's current note structure and stage bounds. */
 export function normalizeSongProgress(
   stored: SongProgress | undefined,
@@ -34,12 +78,20 @@ export function normalizeSongProgress(
   const stage = plan.stages[stageIndex]
   const sectionIndex = Math.max(0, Math.min(stored.sectionIndex, stage.sections.length - 1))
   const repsDone = Math.max(0, Math.min(stored.repsDone, stage.repsRequired))
+  const { polishRound: rawPolishRound, ...rest } = stored
+  const polishRound = normalizePolishRound(rawPolishRound, plan)
   return {
-    ...stored,
+    ...rest,
     stageIndex,
     sectionIndex,
     repsDone,
+    ...(polishRound !== undefined ? { polishRound } : {}),
   }
+}
+
+/** Clears the active or completed Polish Round without touching the section ladder frontier. */
+export function dismissPolishRound(progress: SongProgress, now: number): SongProgress {
+  return { ...progress, polishRound: undefined, updatedAt: now }
 }
 
 export type SectionStatus = 'done' | 'current' | 'locked'

@@ -1,11 +1,15 @@
 import { afterEach, describe, expect, it } from 'vitest'
+import { midi } from '../music/pitch'
+import type { NoteResult } from '../music/results'
 import { buildSongPlan } from '../music/sections'
-import type { SongId } from '../music/song'
+import { playableNotes, type SongId } from '../music/song'
+import { buildPolishRound, type PolishRound } from '../music/songAnalysis'
 import { BUILTIN_SONGS } from '../songs/library'
 import { exportBackup, importBackup } from './backup'
 import { ViolinDb } from './db'
 import {
   advanceSongProgress,
+  dismissPolishRound,
   initialSongProgress,
   loadSongProgress,
   normalizeSongProgress,
@@ -131,6 +135,192 @@ describe('songProgress', () => {
     const normalized = normalizeSongProgress(stale, 'custom' as SongId, plan)
     expect(normalized).toMatchObject({
       songId: 'custom',
+      structureKey: plan.structureKey,
+      stageIndex: 0,
+      sectionIndex: 0,
+      repsDone: 0,
+      completed: false,
+    })
+  })
+
+  function makeRoughPolishRound(): PolishRound {
+    const notes = playableNotes(twinkle)
+    const results: NoteResult[] = notes.map((n, i) =>
+      i === 0
+        ? {
+            index: n.index,
+            expected: n.midi,
+            played: midi(n.midi + 1),
+            cents: null,
+            verdict: 'wrong-note',
+            wrongTries: [midi(n.midi + 1)],
+          }
+        : {
+            index: n.index,
+            expected: n.midi,
+            played: n.midi,
+            cents: 0,
+            verdict: 'correct',
+            wrongTries: [],
+          },
+    )
+    const round = buildPolishRound(twinkle, plan, results, {
+      now: 123,
+      sourceMode: 'wait',
+    })
+    expect(round).not.toBeNull()
+    return round!
+  }
+
+  it('persists, normalizes, and dismisses polishRound without affecting ladder progress', async () => {
+    const database = freshDb()
+    const polishRound = makeRoughPolishRound()
+    const progress = {
+      songId: twinkle.id,
+      structureKey: plan.structureKey,
+      stageIndex: 1,
+      sectionIndex: 2,
+      repsDone: 1,
+      completed: false,
+      updatedAt: 50,
+      polishRound,
+    }
+    await saveSongProgress(progress, database)
+
+    const loaded = await loadSongProgress(twinkle.id, plan, database)
+    expect(loaded).toMatchObject({
+      songId: twinkle.id,
+      stageIndex: 1,
+      sectionIndex: 2,
+      repsDone: 1,
+      completed: false,
+      polishRound,
+    })
+
+    const dismissed = dismissPolishRound(loaded, 99)
+    expect(dismissed.polishRound).toBeUndefined()
+    expect(dismissed).toMatchObject({
+      songId: twinkle.id,
+      stageIndex: 1,
+      sectionIndex: 2,
+      repsDone: 1,
+      completed: false,
+      updatedAt: 99,
+    })
+
+    const reset = await resetSongProgress(twinkle.id, plan, 200, database)
+    expect(reset.polishRound).toBeUndefined()
+    expect(reset).toMatchObject({
+      stageIndex: 0,
+      sectionIndex: 0,
+      repsDone: 0,
+      completed: false,
+      updatedAt: 200,
+    })
+  })
+
+  it('drops malformed or out-of-bounds polishRound and clamps repsDone/currentStepIndex on normalize', () => {
+    const baseRound = makeRoughPolishRound()
+    const baseProgress = {
+      songId: twinkle.id,
+      structureKey: plan.structureKey,
+      stageIndex: 1,
+      sectionIndex: 1,
+      repsDone: 2,
+      completed: false,
+      updatedAt: 50,
+    }
+
+    // Out-of-bounds stageIndex in a step -> drops polishRound while preserving ladder progress
+    const badStage = normalizeSongProgress(
+      {
+        ...baseProgress,
+        polishRound: {
+          ...baseRound,
+          steps: [{ ...baseRound.steps[0], stageIndex: 99 }, ...baseRound.steps.slice(1)],
+        },
+      },
+      twinkle.id,
+      plan,
+    )
+    expect(badStage.polishRound).toBeUndefined()
+    expect(badStage).toMatchObject({ stageIndex: 1, sectionIndex: 1, repsDone: 2, completed: false })
+
+    // Out-of-bounds sectionIndex in a step -> drops polishRound while preserving ladder progress
+    const badSection = normalizeSongProgress(
+      {
+        ...baseProgress,
+        polishRound: {
+          ...baseRound,
+          steps: [{ ...baseRound.steps[0], sectionIndex: 99 }, ...baseRound.steps.slice(1)],
+        },
+      },
+      twinkle.id,
+      plan,
+    )
+    expect(badSection.polishRound).toBeUndefined()
+    expect(badSection).toMatchObject({ stageIndex: 1, sectionIndex: 1, repsDone: 2, completed: false })
+
+    // Malformed step kind / empty steps / invalid sourceMode -> drops polishRound
+    const emptySteps = normalizeSongProgress(
+      { ...baseProgress, polishRound: { ...baseRound, steps: [] } },
+      twinkle.id,
+      plan,
+    )
+    expect(emptySteps.polishRound).toBeUndefined()
+
+    const badMode = normalizeSongProgress(
+      { ...baseProgress, polishRound: { ...baseRound, sourceMode: 'loop' as unknown as 'wait' } },
+      twinkle.id,
+      plan,
+    )
+    expect(badMode.polishRound).toBeUndefined()
+
+    const badKind = normalizeSongProgress(
+      {
+        ...baseProgress,
+        polishRound: {
+          ...baseRound,
+          steps: [{ ...baseRound.steps[0], kind: 'bogus' as unknown as 'isolate' }, ...baseRound.steps.slice(1)],
+        },
+      },
+      twinkle.id,
+      plan,
+    )
+    expect(badKind.polishRound).toBeUndefined()
+
+    // repsDone > repsRequired and currentStepIndex >= steps.length -> clamped safely
+    const clamped = normalizeSongProgress(
+      {
+        ...baseProgress,
+        polishRound: {
+          ...baseRound,
+          currentStepIndex: baseRound.steps.length + 5,
+          steps: baseRound.steps.map((s, idx) =>
+            idx === 0 ? { ...s, repsDone: s.repsRequired + 4 } : { ...s, repsDone: -2 },
+          ),
+        },
+      },
+      twinkle.id,
+      plan,
+    )
+    expect(clamped.polishRound).toBeDefined()
+    expect(clamped.polishRound!.currentStepIndex).toBe(baseRound.steps.length - 1)
+    expect(clamped.polishRound!.steps[0].repsDone).toBe(baseRound.steps[0].repsRequired)
+    expect(clamped.polishRound!.steps[1].repsDone).toBe(0)
+
+    // Changed structureKey -> resets both ladder progress and polishRound
+    const changedSong = normalizeSongProgress(
+      {
+        ...baseProgress,
+        structureKey: 'different-structure',
+        polishRound: baseRound,
+      },
+      twinkle.id,
+      plan,
+    )
+    expect(changedSong.polishRound).toBeUndefined()
+    expect(changedSong).toMatchObject({
       structureKey: plan.structureKey,
       stageIndex: 0,
       sectionIndex: 0,

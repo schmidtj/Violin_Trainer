@@ -1,4 +1,5 @@
 import { DURATION_BEATS, type DurationValue, type Song, type SongId, type SongNote } from '../music/song'
+import type { PolishRound, PolishStep, PolishStepKind } from '../music/songAnalysis'
 import { STEPS, midi, type Midi, type SpelledPitch, type Step } from '../music/pitch'
 import type { NoteResult, NoteVerdict, PracticeMode } from '../music/results'
 import { SKILLS, type SkillId } from '../music/skills'
@@ -35,6 +36,8 @@ const VERDICTS = new Set<string>(['correct', 'out-of-tune', 'wrong-note', 'misse
 const DURATIONS = new Set<string>(Object.keys(DURATION_BEATS))
 const SKILL_IDS = new Set<string>(SKILLS.map((skill) => skill.id))
 const SPOTS = new Set<string>(FINGER_SPOTS.map((spot) => spot.id))
+const POLISH_STEP_KINDS = new Set<string>(['isolate', 'stitch', 'full-song'])
+const POLISH_SOURCE_MODES = new Set<string>(['wait', 'play-through'])
 
 function invalid(where: string): never {
   throw new Error(`Invalid backup: ${where}`)
@@ -47,6 +50,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function finiteNumber(value: unknown, where: string): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) invalid(where)
   return value
+}
+
+function nonNegativeInt(value: unknown, where: string): number {
+  const n = finiteNumber(value, where)
+  if (!Number.isInteger(n) || n < 0) invalid(where)
+  return n
+}
+
+function positiveInt(value: unknown, where: string): number {
+  const n = finiteNumber(value, where)
+  if (!Number.isInteger(n) || n < 1) invalid(where)
+  return n
 }
 
 function text(value: unknown, where: string): string {
@@ -234,23 +249,66 @@ function parseSong(value: unknown): Song {
   return song
 }
 
+function parsePolishStep(value: unknown): PolishStep {
+  if (!isRecord(value)) invalid('songProgress.polishRound.step')
+  const step: PolishStep = {
+    kind: member<PolishStepKind>(value.kind, POLISH_STEP_KINDS, 'songProgress.polishRound.step.kind'),
+    stageIndex: nonNegativeInt(value.stageIndex, 'songProgress.polishRound.step.stageIndex'),
+    sectionIndex: nonNegativeInt(value.sectionIndex, 'songProgress.polishRound.step.sectionIndex'),
+    repsRequired: positiveInt(value.repsRequired, 'songProgress.polishRound.step.repsRequired'),
+    repsDone: nonNegativeInt(value.repsDone, 'songProgress.polishRound.step.repsDone'),
+    completed: flag(value.completed, 'songProgress.polishRound.step.completed'),
+    troubleMeasures: items(value.troubleMeasures, 'songProgress.polishRound.step.troubleMeasures', (m) =>
+      nonNegativeInt(m, 'songProgress.polishRound.step.troubleMeasures'),
+    ),
+    reason: text(value.reason, 'songProgress.polishRound.step.reason'),
+  }
+  if (value.groupId !== undefined) {
+    step.groupId = nonNegativeInt(value.groupId, 'songProgress.polishRound.step.groupId')
+  }
+  return step
+}
+
+function parsePolishRound(value: unknown): PolishRound {
+  if (!isRecord(value)) invalid('songProgress.polishRound')
+  const round: PolishRound = {
+    sourceAttemptAt: finiteNumber(value.sourceAttemptAt, 'songProgress.polishRound.sourceAttemptAt'),
+    sourceMode: member<'wait' | 'play-through'>(
+      value.sourceMode,
+      POLISH_SOURCE_MODES,
+      'songProgress.polishRound.sourceMode',
+    ),
+    sourceRoughCount: nonNegativeInt(value.sourceRoughCount, 'songProgress.polishRound.sourceRoughCount'),
+    roundNumber: positiveInt(value.roundNumber, 'songProgress.polishRound.roundNumber'),
+    steps: items(value.steps, 'songProgress.polishRound.steps', parsePolishStep),
+    currentStepIndex: nonNegativeInt(value.currentStepIndex, 'songProgress.polishRound.currentStepIndex'),
+    completed: flag(value.completed, 'songProgress.polishRound.completed'),
+    updatedAt: finiteNumber(value.updatedAt, 'songProgress.polishRound.updatedAt'),
+  }
+  if (value.previousRoughCount !== undefined) {
+    round.previousRoughCount = nonNegativeInt(
+      value.previousRoughCount,
+      'songProgress.polishRound.previousRoughCount',
+    )
+  }
+  return round
+}
+
 function parseSongProgress(value: unknown): SongProgress {
   if (!isRecord(value)) invalid('songProgress')
-  const stageIndex = finiteNumber(value.stageIndex, 'songProgress.stageIndex')
-  const sectionIndex = finiteNumber(value.sectionIndex, 'songProgress.sectionIndex')
-  const repsDone = finiteNumber(value.repsDone, 'songProgress.repsDone')
-  if (!Number.isInteger(stageIndex) || stageIndex < 0) invalid('songProgress.stageIndex')
-  if (!Number.isInteger(sectionIndex) || sectionIndex < 0) invalid('songProgress.sectionIndex')
-  if (!Number.isInteger(repsDone) || repsDone < 0) invalid('songProgress.repsDone')
-  return {
+  const progress: SongProgress = {
     songId: parseSongId(value.songId, 'songProgress.songId'),
     structureKey: text(value.structureKey, 'songProgress.structureKey'),
-    stageIndex,
-    sectionIndex,
-    repsDone,
+    stageIndex: nonNegativeInt(value.stageIndex, 'songProgress.stageIndex'),
+    sectionIndex: nonNegativeInt(value.sectionIndex, 'songProgress.sectionIndex'),
+    repsDone: nonNegativeInt(value.repsDone, 'songProgress.repsDone'),
     completed: flag(value.completed, 'songProgress.completed'),
     updatedAt: finiteNumber(value.updatedAt, 'songProgress.updatedAt'),
   }
+  if (value.polishRound !== undefined) {
+    progress.polishRound = parsePolishRound(value.polishRound)
+  }
+  return progress
 }
 
 function parseBackup(json: string): BackupFile {
