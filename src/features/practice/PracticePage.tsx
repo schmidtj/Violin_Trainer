@@ -187,6 +187,7 @@ function SongPractice({
   const [heldNote, setHeldNote] = useState<DetectedNote | null>(null)
   const playback = useRef<Playback | null>(null)
   const lastPartialResultsRef = useRef<readonly NoteResult[] | null>(null)
+  const lastSavedAttemptRef = useRef<SongAttempt | null>(null)
   const [params] = useSearchParams()
   const simulating = import.meta.env.DEV && params.has('sim')
 
@@ -236,6 +237,8 @@ function SongPractice({
         ? practice.masteryPlan
         : (storedMasteryPlan ?? practice.masteryPlan)
       : storedMasteryPlan
+  const masteryCardPlan =
+    showingSongResults ? (storedMasteryPlan ?? effectiveMasteryPlan) : effectiveMasteryPlan
   const polishStep = activePolishStep(effectivePolishRound, setup)
   const masteryStep = activeMasteryStep(effectiveMasteryPlan, setup)
   const stage = activeStage(plan, setup, effectivePolishRound, effectiveMasteryPlan)
@@ -255,9 +258,25 @@ function SongPractice({
     setup.sectionIndex === progress.sectionIndex
 
   function save(attempt: SongAttempt) {
+    lastSavedAttemptRef.current = attempt
     saveAttempt(attempt)
       .then((skill) => skill && setUnlocked(skill))
-      .catch((err: unknown) => console.error('Could not save the attempt', err))
+      .catch((err: unknown) => {
+        console.error('Could not save the attempt', err)
+        if (lastSavedAttemptRef.current === attempt) lastSavedAttemptRef.current = null
+      })
+  }
+
+  function masteryAnalysisIncludingLatestSave() {
+    const pending = lastSavedAttemptRef.current
+    if (
+      !pending ||
+      pending.songId !== song.id ||
+      attempts.some((attempt) => attempt.startedAt === pending.startedAt)
+    ) {
+      return masteryAnalysis
+    }
+    return analyzeSongHistory(song, plan, [...attempts, pending])
   }
 
   function persistProgress(next: SongProgress) {
@@ -884,13 +903,14 @@ function SongPractice({
   function openMasteryMode(stepIndex?: number) {
     // oxlint-disable-next-line react/purity
     const now = Date.now()
+    const analysis = masteryAnalysisIncludingLatestSave()
     const existing = progress.masteryPlan
     if (
       !existing ||
       existing.completed ||
-      (isMasteryPlanStale(existing, masteryAnalysis) && !hasMasteryPlanProgress(existing))
+      (isMasteryPlanStale(existing, analysis) && !hasMasteryPlanProgress(existing))
     ) {
-      const nextPlan = buildMasteryPlan(song, plan, masteryAnalysis, {
+      const nextPlan = buildMasteryPlan(song, plan, analysis, {
         now,
         sourceMode: currentSourceMode(),
       })
@@ -928,9 +948,9 @@ function SongPractice({
   }
 
   function handlePracticeMasterySection(sectionIndex: number) {
-    if (effectiveMasteryPlan) {
-      const stepIdx = findMasteryStepForSection(effectiveMasteryPlan, sectionIndex)
-      if (stepIdx !== null && isMasteryStepUnlocked(effectiveMasteryPlan, stepIdx)) {
+    if (masteryCardPlan) {
+      const stepIdx = findMasteryStepForSection(masteryCardPlan, sectionIndex)
+      if (stepIdx !== null && isMasteryStepUnlocked(masteryCardPlan, stepIdx)) {
         openMasteryMode(stepIdx)
         return
       }
@@ -1142,9 +1162,6 @@ function SongPractice({
     }
     return null
   }, [isPolishDrill, polishStep, isMasteryDrill, masteryStep, stage, section, isFrontier, plan.stages])
-
-  const masteryCardPlan =
-    showingSongResults ? (storedMasteryPlan ?? effectiveMasteryPlan) : effectiveMasteryPlan
 
   return (
     <div className="practice">
