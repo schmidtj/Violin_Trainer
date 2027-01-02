@@ -14,10 +14,12 @@ import {
   checkMasteryRep,
   computeMasteryLevelUps,
   findMasteryStepForSection,
+  hasActiveParentPins,
   hasMasteryPlanProgress,
   isMasteryPlanStale,
   isMasteryStepUnlocked,
   masteryStepLabel,
+  pruneMasteredParentFocus,
   saveMasteryPartialReps,
   type MasteryPlan,
 } from '../../music/masteryAnalysis'
@@ -219,6 +221,8 @@ function SongPractice({
   useEffect(() => () => playback.current?.stop(), [])
 
   const { setup, follower } = practice
+  const hasParentPins = hasActiveParentPins(progress.parentFocus)
+  const masteryAvailable = (masteryAnalysis.unlocked || hasParentPins) && plan.stages.length > 1
   const activePolishRound =
     progress.polishRound && !progress.polishRound.completed ? progress.polishRound : undefined
   const storedMasteryPlan = progress.masteryPlan
@@ -717,14 +721,28 @@ function SongPractice({
         previousRoundNumber: prevRound?.roundNumber,
       })
       const updatedAnalysis = analyzeSongHistory(song, plan, [...attempts, done.attempt])
+      const { parentFocus: prunedParentFocus } = pruneMasteredParentFocus(
+        nextProgress.parentFocus,
+        updatedAnalysis,
+        now,
+      )
+      const { parentFocus: _prevParentFocus, ...nextProgressWithoutFocus } = nextProgress
+      const progressWithPrunedFocus: SongProgress = {
+        ...nextProgressWithoutFocus,
+        ...(prunedParentFocus !== undefined ? { parentFocus: prunedParentFocus } : {}),
+      }
+      const parentFocusChanged = prunedParentFocus !== progress.parentFocus
 
       if (setup.mode === 'mastery' && currentMastery) {
         const levelUps = computeMasteryLevelUps(currentMastery.baselineTiers, updatedAnalysis.sections)
         const nextMasteryPlan = buildMasteryPlan(song, plan, updatedAnalysis, {
           now,
           sourceMode: currentMastery.sourceMode,
+          parentFocus: prunedParentFocus,
         })
-        const baseProgress = nextPolish ? nextProgress : dismissPolishRound(nextProgress, now)
+        const baseProgress = nextPolish
+          ? progressWithPrunedFocus
+          : dismissPolishRound(progressWithPrunedFocus, now)
         persistProgress({
           ...baseProgress,
           ...(nextPolish ? { polishRound: nextPolish } : {}),
@@ -753,9 +771,12 @@ function SongPractice({
         return
       }
 
-      const canOpenMastery = plan.stages.length > 1 && updatedAnalysis.unlocked && !updatedAnalysis.allMastered
+      const canOpenMastery =
+        plan.stages.length > 1 &&
+        (updatedAnalysis.unlocked || hasActiveParentPins(prunedParentFocus)) &&
+        !updatedAnalysis.allMastered
       if (nextPolish) {
-        persistProgress({ ...nextProgress, polishRound: nextPolish, updatedAt: now })
+        persistProgress({ ...progressWithPrunedFocus, polishRound: nextPolish, updatedAt: now })
         go({
           type: 'finished',
           card: {
@@ -768,8 +789,8 @@ function SongPractice({
         })
         return
       }
-      const cleared = dismissPolishRound(nextProgress, now)
-      if (prevRound || nextProgress !== progress) {
+      const cleared = dismissPolishRound(progressWithPrunedFocus, now)
+      if (prevRound || nextProgress !== progress || parentFocusChanged) {
         persistProgress(cleared)
       }
       go({
@@ -913,6 +934,7 @@ function SongPractice({
       const nextPlan = buildMasteryPlan(song, plan, analysis, {
         now,
         sourceMode: currentSourceMode(),
+        parentFocus: progress.parentFocus,
       })
       if (!nextPlan) return
       const requested = stepIndex ?? 0
@@ -941,6 +963,7 @@ function SongPractice({
     const nextPlan = buildMasteryPlan(song, plan, masteryAnalysis, {
       now,
       sourceMode: currentSourceMode(),
+      parentFocus: progress.parentFocus,
     })
     if (!nextPlan) return
     persistProgress({ ...progress, masteryPlan: nextPlan, updatedAt: now })
@@ -1202,7 +1225,7 @@ function SongPractice({
             </span>
           </button>
         )}
-        {masteryAnalysis.unlocked && plan.stages.length > 1 && (
+        {masteryAvailable && (
           <button
             role="radio"
             aria-checked={setup.mode === 'mastery'}
@@ -1211,9 +1234,11 @@ function SongPractice({
           >
             <span aria-hidden>🎯</span> Mastery plan{' '}
             <span className="practice-mode-badge">
-              {masteryAnalysis.allMastered
-                ? 'Mastered'
-                : `${masteryAnalysis.masteredCount}/${masteryAnalysis.totalSections}`}
+              {masteryAnalysis.unlocked
+                ? masteryAnalysis.allMastered
+                  ? 'Mastered'
+                  : `${masteryAnalysis.masteredCount}/${masteryAnalysis.totalSections}`
+                : 'Focus'}
             </span>
           </button>
         )}
@@ -1248,6 +1273,7 @@ function SongPractice({
           plan={plan}
           selectedStepIndex={showingSongResults ? -1 : setup.stepIndex}
           hasNewerData={isMasteryPlanStale(masteryCardPlan, masteryAnalysis)}
+          coachNote={progress.parentFocus?.coachNote}
           onSelectStep={(stepIndex) => {
             if (isMasteryStepUnlocked(masteryCardPlan, stepIndex)) {
               choose({ mode: 'mastery', stepIndex }, undefined, masteryCardPlan)

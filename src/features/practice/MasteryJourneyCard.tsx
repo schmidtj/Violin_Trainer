@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import {
+  MASTERY_TIER_LABEL,
   hasMasteryPlanProgress,
   isMasteryStepUnlocked,
   masteryProgressFraction,
@@ -11,19 +12,6 @@ import {
   type SongMasteryAnalysis,
 } from '../../music/masteryAnalysis'
 import type { SongPlan } from '../../music/sections'
-
-function formatMasteryTier(tier: MasteryTier): string {
-  switch (tier) {
-    case 'mastered':
-      return 'Mastered'
-    case 'growing':
-      return 'Growing'
-    case 'shaky':
-      return 'Shaky'
-    case 'needs-work':
-      return 'Needs work'
-  }
-}
 
 const TIER_ICON: Record<MasteryTier, string> = {
   mastered: '✓',
@@ -58,6 +46,7 @@ export interface MasteryJourneyCardProps {
   plan: SongPlan
   selectedStepIndex: number
   hasNewerData: boolean
+  coachNote?: string
   onSelectStep(stepIndex: number): void
   onRefreshPlan(): void
   onPracticeSection(sectionIndex: number): void
@@ -69,6 +58,7 @@ export function MasteryJourneyCard({
   plan,
   selectedStepIndex,
   hasNewerData,
+  coachNote,
   onSelectStep,
   onRefreshPlan,
   onPracticeSection,
@@ -76,8 +66,10 @@ export function MasteryJourneyCard({
   const [inspectedSection, setInspectedSection] = useState<number | null>(null)
   const progressPct = Math.round(masteryProgressFraction(masteryPlan) * 100)
   const showStaleBanner = hasNewerData && hasMasteryPlanProgress(masteryPlan)
+  const trimmedCoachNote = coachNote?.trim()
+  const hasFullRuns = analysis.fullSongRunCount > 0
   const inspected =
-    inspectedSection !== null
+    hasFullRuns && inspectedSection !== null
       ? (analysis.sections.find((s) => s.sectionIndex === inspectedSection) ?? null)
       : null
 
@@ -87,11 +79,18 @@ export function MasteryJourneyCard({
         <div className="journey-summary">
           <strong>{analysis.allMastered ? '🏆 Song Mastered!' : 'Mastery plan'}</strong>
           <span className="journey-meta">
-            {analysis.masteredCount} of {analysis.totalSections} sections mastered · {analysis.fullSongRunCount}{' '}
-            full-song runs
+            {hasFullRuns
+              ? `${analysis.masteredCount} of ${analysis.totalSections} sections mastered · ${analysis.fullSongRunCount} full-song runs`
+              : 'Focus plan · set by parent'}
           </span>
         </div>
       </div>
+
+      {trimmedCoachNote && (
+        <p className="mastery-coach-note" role="note">
+          📝 Coach note: {trimmedCoachNote}
+        </p>
+      )}
 
       {showStaleBanner && (
         <div className="mastery-stale-banner" role="status">
@@ -102,61 +101,75 @@ export function MasteryJourneyCard({
         </div>
       )}
 
-      <ol className="mastery-map" role="list" aria-label="Section health map">
-        {analysis.sections.map((sec) => {
-          const isInspected = inspectedSection === sec.sectionIndex
-          return (
-            <li key={sec.sectionIndex}>
+      {hasFullRuns && (
+        <>
+          <ol className="mastery-map" role="list" aria-label="Section health map">
+            {analysis.sections.map((sec) => {
+              const isInspected = inspectedSection === sec.sectionIndex
+              const unplayed = sec.fullSongRuns === 0
+              return (
+                <li key={sec.sectionIndex}>
+                  <button
+                    type="button"
+                    className={`mastery-tile ${unplayed ? 'is-unplayed' : `is-${sec.tier}`}${isInspected ? ' is-inspected' : ''}`}
+                    aria-pressed={isInspected}
+                    onClick={() =>
+                      setInspectedSection((prev) => (prev === sec.sectionIndex ? null : sec.sectionIndex))
+                    }
+                  >
+                    <span className="mastery-tile-icon" aria-hidden>
+                      {unplayed ? '—' : TIER_ICON[sec.tier]}
+                    </span>
+                    <span className="mastery-tile-label">{sec.label}</span>{' '}
+                    <small className="mastery-tile-tier">
+                      {unplayed ? 'Not played yet' : MASTERY_TIER_LABEL[sec.tier]}
+                    </small>
+                  </button>
+                </li>
+              )
+            })}
+          </ol>
+
+          {inspected && (
+            <div className="mastery-inspector" aria-label={`${inspected.label} details`}>
+              <div className="mastery-inspector-head">
+                <strong>
+                  {inspected.label} · {formatMeasureRange(inspected.measureRange)}
+                </strong>
+                <span className="mastery-inspector-badges">
+                  <span
+                    className={`mastery-tier-badge ${inspected.fullSongRuns === 0 ? 'is-unplayed' : `is-${inspected.tier}`}`}
+                  >
+                    {inspected.fullSongRuns === 0 ? 'Not played yet' : MASTERY_TIER_LABEL[inspected.tier]}
+                  </span>
+                  <span className="mastery-trend-badge">{TREND_LABEL[inspected.trend]}</span>
+                </span>
+              </div>
+              <div className="mastery-inspector-metrics">
+                <span>
+                  Full song:{' '}
+                  {inspected.fullSongRuns === 0
+                    ? 'Not played yet'
+                    : `${Math.round(inspected.fullSongHealth * 100)}%`}
+                </span>
+                {inspected.drillRuns > 0 && inspected.drillHealth !== null && (
+                  <span>
+                    Drills: {Math.round(inspected.drillHealth * 100)}% ({inspected.drillRuns}{' '}
+                    {inspected.drillRuns === 1 ? 'run' : 'runs'})
+                  </span>
+                )}
+              </div>
+              <p className="mastery-inspector-summary">{inspected.summary}</p>
               <button
                 type="button"
-                className={`mastery-tile is-${sec.tier}${isInspected ? ' is-inspected' : ''}`}
-                aria-pressed={isInspected}
-                onClick={() =>
-                  setInspectedSection((prev) => (prev === sec.sectionIndex ? null : sec.sectionIndex))
-                }
+                className="secondary"
+                onClick={() => onPracticeSection(inspected.sectionIndex)}
               >
-                <span className="mastery-tile-icon" aria-hidden>
-                  {TIER_ICON[sec.tier]}
-                </span>
-                <span className="mastery-tile-label">{sec.label}</span>{' '}
-                <small className="mastery-tile-tier">{formatMasteryTier(sec.tier)}</small>
+                Practice {inspected.label}
               </button>
-            </li>
-          )
-        })}
-      </ol>
-
-      {inspected && (
-        <div className="mastery-inspector" aria-label={`${inspected.label} details`}>
-          <div className="mastery-inspector-head">
-            <strong>
-              {inspected.label} · {formatMeasureRange(inspected.measureRange)}
-            </strong>
-            <span className="mastery-inspector-badges">
-              <span className={`mastery-tier-badge is-${inspected.tier}`}>
-                {formatMasteryTier(inspected.tier)}
-              </span>
-              <span className="mastery-trend-badge">{TREND_LABEL[inspected.trend]}</span>
-            </span>
-          </div>
-          <div className="mastery-inspector-metrics">
-            <span>Full song: {Math.round(inspected.fullSongHealth * 100)}%</span>
-            {inspected.drillRuns > 0 && inspected.drillHealth !== null && (
-              <span>
-                Drills: {Math.round(inspected.drillHealth * 100)}% ({inspected.drillRuns}{' '}
-                {inspected.drillRuns === 1 ? 'run' : 'runs'})
-              </span>
-            )}
-          </div>
-          <p className="mastery-inspector-summary">{inspected.summary}</p>
-          <button
-            type="button"
-            className="secondary"
-            onClick={() => onPracticeSection(inspected.sectionIndex)}
-          >
-            Practice {inspected.label}
-          </button>
-        </div>
+            </div>
+          )}
+        </>
       )}
 
       <progress
@@ -193,6 +206,12 @@ export function MasteryJourneyCard({
               >
                 <span aria-hidden>{step.completed ? '✓' : !unlocked ? '🔒' : '▶'}</span>
                 <span>{label}</span>
+                {step.pinned && (
+                  <>
+                    {' '}
+                    <span className="polish-step-tag is-pinned">pinned</span>
+                  </>
+                )}
                 {tag && (
                   <>
                     {' '}

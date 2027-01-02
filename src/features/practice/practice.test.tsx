@@ -1211,4 +1211,163 @@ describe('Mastery Plan integration', () => {
     expect(screen.queryByText('New practice data ready')).toBeNull()
     expect(container.querySelectorAll('.practice-staff [data-playable]')).toHaveLength(42)
   })
+
+  it('unlocks Mastery plan before 2 full-song runs when parentFocus has pins, shows coach note & pinned badge, hides 0-run health map, and suppresses false level-ups on first full-song run', async () => {
+    const twinkle = BUILTIN_SONGS.find((s) => s.id === 'twinkle')!
+    const plan = buildSongPlan(twinkle)
+    await saveSongProgress({
+      songId: twinkle.id,
+      structureKey: plan.structureKey,
+      stageIndex: 0,
+      sectionIndex: 0,
+      repsDone: 0,
+      completed: false,
+      parentFocus: {
+        pinnedSections: [{ sectionIndex: 0, strategy: 'wrong-notes' }],
+        coachNote: 'Keep bow straight',
+        updatedAt: 500,
+      },
+      updatedAt: 500,
+    })
+
+    await openTwinkle()
+    const masteryTab = await screen.findByRole('radio', { name: /Mastery plan/ })
+    expect(masteryTab).toBeInTheDocument()
+
+    fireEvent.click(masteryTab)
+    expect(masteryTab).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByText('Focus plan · set by parent')).toBeInTheDocument()
+    expect(screen.getByRole('note')).toHaveTextContent('Coach note: Keep bow straight')
+    expect(screen.queryByRole('list', { name: 'Section health map' })).toBeNull()
+
+    const stepsList = screen.getByRole('list', { name: 'Mastery steps' })
+    expect(within(within(stepsList).getByRole('button', { name: /^Part 1\b/ })).getByText('pinned')).toBeInTheDocument()
+
+    await startPlaying()
+    play(...TWINKLE_P1)
+    play(...TWINKLE_P1)
+    play(...TWINKLE_P1)
+    expect(await screen.findByRole('heading', { name: 'You nailed Part 1!' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '▶ Next: Longer Part 1' }))
+    await startPlaying()
+    play(...TWINKLE_P1, ...TWINKLE_P2)
+    play(...TWINKLE_P1, ...TWINKLE_P2)
+    expect(await screen.findByRole('heading', { name: 'You nailed Longer Part 1!' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '🎵 Play full song' }))
+    await startPlaying()
+    play(...TWINKLE_FULL)
+    expect(await screen.findByRole('heading', { name: '🎯 Mastery updated!' })).toBeInTheDocument()
+    expect(screen.queryByRole('list', { name: 'Section level-ups' })).toBeNull()
+
+    await waitFor(async () => {
+      const saved = await db.songProgress.get('twinkle' as SongId)
+      expect(saved?.parentFocus?.pinnedSections).toEqual([{ sectionIndex: 0, strategy: 'wrong-notes' }])
+      expect(saved?.parentFocus?.coachNote).toBe('Keep bow straight')
+    })
+  })
+
+  it('auto-unpins a pinned section when it reaches Mastered on a full-song run while keeping coachNote intact', async () => {
+    const twinkle = BUILTIN_SONGS.find((s) => s.id === 'twinkle')!
+    const plan = buildSongPlan(twinkle)
+    await db.songAttempts.add(makeTwinkleAttempt(1000))
+    await saveSongProgress({
+      songId: twinkle.id,
+      structureKey: plan.structureKey,
+      stageIndex: 2,
+      sectionIndex: 0,
+      repsDone: 0,
+      completed: true,
+      parentFocus: {
+        pinnedSections: [{ sectionIndex: 0, strategy: 'reinforce' }],
+        coachNote: 'Relax the bow shoulder',
+        updatedAt: 1000,
+      },
+      updatedAt: 1000,
+    })
+
+    await openTwinkle()
+    fireEvent.click(await screen.findByRole('radio', { name: /Mastery plan/ }))
+    expect(screen.getByRole('note')).toHaveTextContent('Coach note: Relax the bow shoulder')
+
+    await startPlaying()
+    play(...TWINKLE_P1, ...TWINKLE_P2)
+    play(...TWINKLE_P1, ...TWINKLE_P2)
+    expect(await screen.findByRole('heading', { name: 'You nailed Longer Part 1!' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '🎵 Play full song' }))
+    await startPlaying()
+    play(...TWINKLE_FULL)
+    expect(await screen.findByRole('heading', { name: '🏆 Song Mastered!' })).toBeInTheDocument()
+
+    await waitFor(async () => {
+      const saved = await db.songProgress.get('twinkle' as SongId)
+      expect(saved?.parentFocus?.pinnedSections).toEqual([])
+      expect(saved?.parentFocus?.coachNote).toBe('Relax the bow shoulder')
+      expect(saved?.masteryPlan?.isMaintenance).toBe(true)
+    })
+  })
+
+  it('omits parentFocus key cleanly when the last pinned section auto-unpins with no coachNote', async () => {
+    const twinkle = BUILTIN_SONGS.find((s) => s.id === 'twinkle')!
+    const plan = buildSongPlan(twinkle)
+    await db.songAttempts.add(makeTwinkleAttempt(1000))
+    await saveSongProgress({
+      songId: twinkle.id,
+      structureKey: plan.structureKey,
+      stageIndex: 2,
+      sectionIndex: 0,
+      repsDone: 0,
+      completed: true,
+      parentFocus: {
+        pinnedSections: [{ sectionIndex: 0, strategy: 'reinforce' }],
+        updatedAt: 1000,
+      },
+      updatedAt: 1000,
+    })
+
+    await openTwinkle()
+    fireEvent.click(await screen.findByRole('radio', { name: /Mastery plan/ }))
+    await startPlaying()
+    play(...TWINKLE_P1, ...TWINKLE_P2)
+    play(...TWINKLE_P1, ...TWINKLE_P2)
+    expect(await screen.findByRole('heading', { name: 'You nailed Longer Part 1!' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '🎵 Play full song' }))
+    await startPlaying()
+    play(...TWINKLE_FULL)
+    expect(await screen.findByRole('heading', { name: '🏆 Song Mastered!' })).toBeInTheDocument()
+
+    await waitFor(async () => {
+      const saved = await db.songProgress.get('twinkle' as SongId)
+      expect(saved).toBeDefined()
+      expect('parentFocus' in saved!).toBe(false)
+      expect(saved?.masteryPlan?.isMaintenance).toBe(true)
+    })
+  })
+
+  it('SongListPage shows Focus plan badge when parent pins exist on a pre-unlock song', async () => {
+    const twinkle = BUILTIN_SONGS.find((s) => s.id === 'twinkle')!
+    const plan = buildSongPlan(twinkle)
+    await saveSongProgress({
+      songId: twinkle.id,
+      structureKey: plan.structureKey,
+      stageIndex: 0,
+      sectionIndex: 0,
+      repsDone: 0,
+      completed: false,
+      parentFocus: {
+        pinnedSections: [{ sectionIndex: 0, strategy: 'auto' }],
+        coachNote: 'Listen for ring',
+        updatedAt: 100,
+      },
+      updatedAt: 100,
+    })
+
+    renderAt('/songs')
+    const mine = await screen.findByRole('region', { name: 'Your songs' })
+    const twinkleLink = within(mine).getByRole('link', { name: /Twinkle/ })
+    expect(await within(twinkleLink).findByText('🎯 Focus plan')).toBeInTheDocument()
+  })
 })

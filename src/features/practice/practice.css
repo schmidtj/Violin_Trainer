@@ -308,6 +308,11 @@
   letter-spacing: 0.03em;
 }
 
+.polish-step-tag.is-pinned {
+  background: var(--brand);
+  color: white;
+}
+
 .polish-group-end {
   padding-right: 0.55rem;
   margin-right: 0.25rem;
@@ -315,6 +320,15 @@
 }
 
 /* Mastery plan health map & inspector */
+.mastery-coach-note {
+  margin: 0;
+  padding: 0.45rem 0.75rem;
+  border-radius: 12px;
+  background: var(--brand-soft);
+  color: var(--ink);
+  font-size: 0.92rem;
+  font-weight: 700;
+}
 .mastery-stale-banner {
   display: flex;
   flex-wrap: wrap;
@@ -379,6 +393,11 @@
 .mastery-tile.is-needs-work {
   background: var(--oops-soft);
   color: #8c2a2a;
+}
+
+.mastery-tile.is-unplayed {
+  background: #f5f2f9;
+  color: var(--muted);
 }
 
 .mastery-tile.is-inspected {
@@ -458,6 +477,11 @@
 .mastery-tier-badge.is-needs-work {
   background: var(--oops-soft);
   color: #8c2a2a;
+}
+
+.mastery-tier-badge.is-unplayed {
+  background: #f5f2f9;
+  color: var(--muted);
 }
 
 .mastery-inspector-metrics {

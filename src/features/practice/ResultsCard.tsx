@@ -1,13 +1,6 @@
-import type { MasteryTier } from '../../music/masteryAnalysis'
+import { MASTERY_TIER_LABEL } from '../../music/masteryAnalysis'
 import { tendencyWords } from './coaching'
 import type { ResultCard } from './practiceState'
-
-const MASTERY_TIER_LABEL: Record<MasteryTier, string> = {
-  mastered: 'Mastered',
-  growing: 'Growing',
-  shaky: 'Shaky',
-  'needs-work': 'Needs work',
-}
 
 export function StarRow({ stars, of = 3 }: { stars: number; of?: number }) {
   return (
