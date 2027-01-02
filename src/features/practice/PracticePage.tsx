@@ -261,7 +261,10 @@ function SongPractice({
     lastSavedAttemptRef.current = attempt
     saveAttempt(attempt)
       .then((skill) => skill && setUnlocked(skill))
-      .catch((err: unknown) => console.error('Could not save the attempt', err))
+      .catch((err: unknown) => {
+        console.error('Could not save the attempt', err)
+        if (lastSavedAttemptRef.current === attempt) lastSavedAttemptRef.current = null
+      })
   }
 
   function masteryAnalysisIncludingLatestSave() {
