@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import { Link } from 'react-router-dom'
 import { starsFor } from '../../music/feedback'
+import { analyzeSongHistory } from '../../music/masteryAnalysis'
 import { buildSongPlan } from '../../music/sections'
 import { SKILL_BY_ID, type SkillId } from '../../music/skills'
 import type { Song } from '../../music/song'
@@ -8,7 +9,7 @@ import { remainingPolishDrillSteps } from '../../music/songAnalysis'
 import { isSongUnlocked, useAllSongs } from '../../songs/useSongs'
 import { useProfile } from '../../store/profile'
 import { useSongProgress } from '../../store/songProgress'
-import { useSongStats } from '../../store/stats'
+import { useSongAttempts, useSongStats } from '../../store/stats'
 import { StarRow } from './ResultsCard'
 import './practice.css'
 
@@ -63,6 +64,11 @@ function SongCard({ song }: { song: Song }) {
   const stats = useSongStats(song.id)
   const plan = useMemo(() => buildSongPlan(song), [song])
   const progress = useSongProgress(song.id, plan)
+  const attempts = useSongAttempts(song.id)
+  const masteryAnalysis = useMemo(
+    () => analyzeSongHistory(song, plan, attempts ?? []),
+    [song, plan, attempts],
+  )
   const inProgress =
     progress && !progress.completed && (progress.stageIndex > 0 || progress.sectionIndex > 0 || progress.repsDone > 0)
   const currentStage = progress ? plan.stages[progress.stageIndex] : undefined
@@ -92,6 +98,13 @@ function SongCard({ song }: { song: Song }) {
         <span className="song-card-new">New!</span>
       )}
       {activePolish && <span className="song-card-polish">{polishLabel}</span>}
+      {masteryAnalysis.unlocked && plan.stages.length > 1 && (
+        <span className={masteryAnalysis.allMastered ? 'song-card-mastery is-mastered' : 'song-card-mastery'}>
+          {masteryAnalysis.allMastered
+            ? '🏆 Mastered'
+            : `🎯 ${masteryAnalysis.masteredCount}/${masteryAnalysis.totalSections} mastered`}
+        </span>
+      )}
     </Link>
   )
 }
