@@ -85,6 +85,18 @@ function formatTroubleBreakdown(note: SongTroubleNote): string {
   return parts.join(', ')
 }
 
+type StatusMessage = { tone: 'ok' | 'error'; text: string }
+
+function samePinnedSections(
+  a: readonly ParentSectionPin[],
+  b: readonly ParentSectionPin[],
+): boolean {
+  if (a.length !== b.length) return false
+  return a.every(
+    (pin, idx) => pin.sectionIndex === b[idx].sectionIndex && pin.strategy === b[idx].strategy,
+  )
+}
+
 function buildNormalizedDraft(
   pins: readonly ParentSectionPin[],
   coachNote: string,
@@ -141,7 +153,7 @@ function SongAnalysisLoaded({ song }: { song: Song }) {
     [song, plan, attempts],
   )
   const [zoomedSectionIndex, setZoomedSectionIndex] = useState<number | null>(null)
-  const [statusMessage, setStatusMessage] = useState<string | null>(null)
+  const [statusMessage, setStatusMessage] = useState<StatusMessage | null>(null)
 
   if (attempts === undefined || progress === undefined || diagnostics === null) {
     return (
@@ -183,8 +195,8 @@ interface SongAnalysisBodyProps {
   zoomedSectionIndex: number | null
   onToggleZoom: (sectionIndex: number) => void
   onClearZoom: () => void
-  statusMessage: string | null
-  onStatus: (message: string | null) => void
+  statusMessage: StatusMessage | null
+  onStatus: (message: StatusMessage | null) => void
 }
 
 function SongAnalysisBody({
@@ -281,20 +293,34 @@ function SongAnalysisBody({
   }
 
   async function handleApply() {
+    const now = Date.now()
+    const normalizedDraft = buildNormalizedDraft(draftPins, draftCoachNote, now)
+    if (!normalizedDraft && !progress.parentFocus) return
     setSaving(true)
     try {
-      const now = Date.now()
-      const normalizedDraft = buildNormalizedDraft(draftPins, draftCoachNote, now)
-      const nextPlan = buildMasteryPlan(song, plan, diagnostics.analysis, {
-        now,
-        sourceMode,
-        parentFocus: normalizedDraft,
-      })
-      const nextProgress = applyParentFocus(progress, normalizedDraft, nextPlan ?? undefined, now)
+      const pinsUnchanged = samePinnedSections(
+        normalizedDraft?.pinnedSections ?? [],
+        progress.parentFocus?.pinnedSections ?? [],
+      )
+      const nextPlan =
+        pinsUnchanged && progress.masteryPlan !== undefined
+          ? progress.masteryPlan
+          : (buildMasteryPlan(song, plan, diagnostics.analysis, {
+              now,
+              sourceMode,
+              parentFocus: normalizedDraft,
+            }) ?? undefined)
+      if (!normalizedDraft) {
+        const nextProgress = clearParentFocus(progress, nextPlan, now)
+        await saveSongProgress(nextProgress)
+        onStatus({ tone: 'ok', text: 'Reset to automatic practice plan.' })
+        return
+      }
+      const nextProgress = applyParentFocus(progress, normalizedDraft, nextPlan, now)
       await saveSongProgress(nextProgress)
-      onStatus('Mastery plan updated!')
+      onStatus({ tone: 'ok', text: 'Mastery plan updated!' })
     } catch {
-      onStatus('Could not save changes. Try again.')
+      onStatus({ tone: 'error', text: 'Could not save changes. Try again.' })
     } finally {
       setSaving(false)
     }
@@ -312,9 +338,9 @@ function SongAnalysisBody({
       await saveSongProgress(nextProgress)
       setDraftPins([])
       setDraftCoachNote('')
-      onStatus('Reset to automatic practice plan.')
+      onStatus({ tone: 'ok', text: 'Reset to automatic practice plan.' })
     } catch {
-      onStatus('Could not reset plan. Try again.')
+      onStatus({ tone: 'error', text: 'Could not reset plan. Try again.' })
     } finally {
       setSaving(false)
     }
@@ -372,7 +398,10 @@ function SongAnalysisBody({
 
       <section className="card" aria-label="Run history">
         <h2>Run history</h2>
-        <RunHistoryContent runs={diagnostics.fullSongRuns} />
+        <RunHistoryContent
+          runs={diagnostics.fullSongRuns}
+          totalRuns={diagnostics.stats.attempts}
+        />
       </section>
 
       <section className="card" aria-label="Annotated staff">
@@ -586,7 +615,11 @@ function SongAnalysisBody({
                 </div>
               </div>
               <div className="analysis-actions">
-                <button type="button" disabled={saving} onClick={() => void handleApply()}>
+                <button
+                  type="button"
+                  disabled={saving || (!draftFocus && !progress.parentFocus)}
+                  onClick={() => void handleApply()}
+                >
                   Apply to Mastery plan
                 </button>
                 <button
@@ -599,8 +632,13 @@ function SongAnalysisBody({
                 </button>
               </div>
               {statusMessage && (
-                <p className="analysis-status" role="status">
-                  {statusMessage}
+                <p
+                  className={
+                    statusMessage.tone === 'error' ? 'analysis-status is-error' : 'analysis-status'
+                  }
+                  role={statusMessage.tone === 'error' ? 'alert' : 'status'}
+                >
+                  {statusMessage.text}
                 </p>
               )}
             </div>
@@ -659,7 +697,13 @@ function SongAnalysisBody({
   )
 }
 
-function RunHistoryContent({ runs }: { runs: readonly FullSongRunPoint[] }) {
+function RunHistoryContent({
+  runs,
+  totalRuns,
+}: {
+  runs: readonly FullSongRunPoint[]
+  totalRuns: number
+}) {
   if (runs.length === 0) {
     return (
       <p className="parent-empty">
@@ -675,13 +719,14 @@ function RunHistoryContent({ runs }: { runs: readonly FullSongRunPoint[] }) {
   const padY = 14
   const plotW = width - padLeft - padRight
   const plotH = height - padY * 2
+  const offset = Math.max(0, totalRuns - runs.length)
   const points = runs.map((run, idx) => {
     const x = runs.length > 1 ? padLeft + (idx / (runs.length - 1)) * plotW : padLeft + plotW / 2
     const y = padY + (1 - Math.max(0, Math.min(1, run.accuracy))) * plotH
-    return { x, y, run, idx }
+    return { x, y, run, number: offset + idx + 1 }
   })
   const polyline = points.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ')
-  const newestFirst = [...runs].map((run, idx) => ({ run, number: idx + 1 })).reverse()
+  const newestFirst = [...runs].map((run, idx) => ({ run, number: offset + idx + 1 })).reverse()
 
   return (
     <>
@@ -718,9 +763,15 @@ function RunHistoryContent({ runs }: { runs: readonly FullSongRunPoint[] }) {
           </text>
           <polyline className="spark-line" points={polyline} />
           {points.map((p) => (
-            <circle key={p.run.startedAt} className="spark-dot" cx={p.x} cy={p.y} r={4}>
+            <circle
+              key={`${p.run.startedAt}-${p.number}`}
+              className="spark-dot"
+              cx={p.x}
+              cy={p.y}
+              r={4}
+            >
               <title>
-                Run {p.idx + 1}: {formatPct(p.run.accuracy)} ({formatRunDate(p.run.startedAt)})
+                Run {p.number}: {formatPct(p.run.accuracy)} ({formatRunDate(p.run.startedAt)})
               </title>
             </circle>
           ))}
@@ -741,7 +792,7 @@ function RunHistoryContent({ runs }: { runs: readonly FullSongRunPoint[] }) {
           </thead>
           <tbody>
             {newestFirst.map(({ run, number }) => (
-              <tr key={run.startedAt}>
+              <tr key={`${run.startedAt}-${number}`}>
                 <td>#{number}</td>
                 <td>{formatRunDate(run.startedAt)}</td>
                 <td>{MODE_LABEL[run.mode]}</td>

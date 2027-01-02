@@ -88,7 +88,7 @@ export function MasteryJourneyCard({
 
       {trimmedCoachNote && (
         <p className="mastery-coach-note" role="note">
-          📝 Coach note: {trimmedCoachNote}
+          <span aria-hidden>📝</span> Coach note: {trimmedCoachNote}
         </p>
       )}
 
@@ -142,7 +142,9 @@ export function MasteryJourneyCard({
                   >
                     {inspected.fullSongRuns === 0 ? 'Not played yet' : MASTERY_TIER_LABEL[inspected.tier]}
                   </span>
-                  <span className="mastery-trend-badge">{TREND_LABEL[inspected.trend]}</span>
+                  {inspected.fullSongRuns > 0 && (
+                    <span className="mastery-trend-badge">{TREND_LABEL[inspected.trend]}</span>
+                  )}
                 </span>
               </div>
               <div className="mastery-inspector-metrics">

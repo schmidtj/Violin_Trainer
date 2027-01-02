@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { analyzeSongHistory, buildMasteryPlan } from '../../music/masteryAnalysis'
 import { midi } from '../../music/pitch'
 import type { NoteResult } from '../../music/results'
 import { buildSongPlan } from '../../music/sections'
@@ -9,6 +10,7 @@ import { buildPolishRound } from '../../music/songAnalysis'
 import { BUILTIN_SONGS } from '../../songs/library'
 import { db, type SongAttempt } from '../../store/db'
 import { updateProfile } from '../../store/profile'
+import * as songProgressStore from '../../store/songProgress'
 import { initialSongProgress, saveSongProgress } from '../../store/songProgress'
 import DashboardPage from './DashboardPage'
 import { clearParentSession, markParentSession } from './pinFlow'
@@ -141,6 +143,7 @@ beforeEach(async () => {
 afterEach(() => {
   cleanup()
   clearParentSession()
+  vi.restoreAllMocks()
 })
 
 describe('SongAnalysisPage', () => {
@@ -155,6 +158,9 @@ describe('SongAnalysisPage', () => {
     expect(within(table).getAllByText('Not played yet')).toHaveLength(6)
     expect(within(table).queryByText('Needs work')).not.toBeInTheDocument()
     expect(within(table).queryByText('0%')).not.toBeInTheDocument()
+
+    // Empty parentFocus and empty draft keep Apply disabled
+    expect(screen.getByRole('button', { name: 'Apply to Mastery plan' })).toBeDisabled()
 
     // Pin Part 2 and type a coach note
     fireEvent.click(within(table).getByRole('button', { name: 'Pin Part 2' }))
@@ -364,6 +370,101 @@ describe('SongAnalysisPage', () => {
     expect(
       screen.queryByRole('button', { name: 'Apply to Mastery plan' }),
     ).not.toBeInTheDocument()
+  })
+
+  it('preserves active masteryPlan progress when only coachNote changes, and clears parentFocus when draft becomes empty', async () => {
+    const attempts = seedThreeFullRunsAndDrills()
+    await db.songAttempts.bulkAdd(attempts)
+    const analysis = analyzeSongHistory(twinkle, twinklePlan, attempts)
+    const basePlan = buildMasteryPlan(twinkle, twinklePlan, analysis, {
+      now: 1_700_000_600_000,
+      sourceMode: 'wait',
+      parentFocus: {
+        pinnedSections: [{ sectionIndex: 0, strategy: 'auto' }],
+        coachNote: 'Original note',
+        updatedAt: 1_700_000_600_000,
+      },
+    })!
+    const progressedPlan = {
+      ...basePlan,
+      currentStepIndex: Math.min(1, basePlan.steps.length - 1),
+      steps: basePlan.steps.map((step, idx) =>
+        idx === 0
+          ? { ...step, repsDone: step.repsRequired, completed: true }
+          : idx === 1
+            ? { ...step, repsDone: Math.min(1, step.repsRequired), completed: false }
+            : step,
+      ),
+    }
+    await saveSongProgress({
+      ...initialSongProgress(twinkle.id, twinklePlan, 1_700_000_600_000),
+      parentFocus: {
+        pinnedSections: [{ sectionIndex: 0, strategy: 'auto' }],
+        coachNote: 'Original note',
+        updatedAt: 1_700_000_600_000,
+      },
+      masteryPlan: progressedPlan,
+      updatedAt: 1_700_000_600_000,
+    })
+
+    renderDashboard('/parent/songs/twinkle/analysis')
+    const noteInput = await screen.findByLabelText(/Coach note/)
+    fireEvent.change(noteInput, { target: { value: 'Updated wrist reminder' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Apply to Mastery plan' }))
+    expect(await screen.findByText('Mastery plan updated!')).toBeInTheDocument()
+
+    await waitFor(async () => {
+      const saved = await db.songProgress.get(twinkle.id)
+      expect(saved?.parentFocus?.coachNote).toBe('Updated wrist reminder')
+      expect(saved?.masteryPlan).toEqual(progressedPlan)
+    })
+
+    // Unpinning the section and clearing the note then clicking Apply clears parentFocus cleanly
+    const breakdownTable = screen.getByRole('table', { name: 'Section breakdown' })
+    fireEvent.click(within(breakdownTable).getByRole('button', { name: 'Unpin Part 1' }))
+    fireEvent.change(screen.getByLabelText(/Coach note/), { target: { value: '' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Apply to Mastery plan' }))
+    expect(await screen.findByText('Reset to automatic practice plan.')).toBeInTheDocument()
+
+    await waitFor(async () => {
+      const saved = await db.songProgress.get(twinkle.id)
+      expect(saved?.parentFocus).toBeUndefined()
+      expect(saved?.masteryPlan).toBeDefined()
+    })
+  })
+
+  it('renders save errors with role="alert" and is-error class', async () => {
+    vi.spyOn(songProgressStore, 'saveSongProgress').mockRejectedValueOnce(new Error('disk full'))
+
+    renderDashboard('/parent/songs/twinkle/analysis')
+    const breakdownTable = await screen.findByRole('table', { name: 'Section breakdown' })
+    fireEvent.click(within(breakdownTable).getByRole('button', { name: 'Pin Part 1' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Apply to Mastery plan' }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Could not save changes. Try again.')
+    expect(alert).toHaveClass('analysis-status', 'is-error')
+  })
+
+  it('numbers run history rows and sparkline titles from total full-song runs when more than 12 exist', async () => {
+    const fifteenRuns = Array.from({ length: 15 }, (_, idx) =>
+      makeAttempt(1_700_000_000_000 + idx * 60_000, {
+        durationMs: 12_000 + idx * 100,
+      }),
+    )
+    await db.songAttempts.bulkAdd(fifteenRuns)
+
+    renderDashboard('/parent/songs/twinkle/analysis')
+    const historyTable = await screen.findByRole('table', { name: 'Full-song run history' })
+    const rows = within(historyTable).getAllByRole('row')
+    expect(rows).toHaveLength(13) // 1 header + 12 newest runs
+    expect(within(rows[1]).getByRole('cell', { name: '#15' })).toBeInTheDocument()
+    expect(within(rows[12]).getByRole('cell', { name: '#4' })).toBeInTheDocument()
+
+    const sparkline = screen.getByRole('img', { name: 'Full-song accuracy over time' })
+    const titles = Array.from(sparkline.querySelectorAll('title')).map((el) => el.textContent ?? '')
+    expect(titles[0]).toMatch(/^Run 4:/)
+    expect(titles.at(-1)).toMatch(/^Run 15:/)
   })
 
   it('links to song analysis from OverviewPage and SongsPage', async () => {
