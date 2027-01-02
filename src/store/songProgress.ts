@@ -1,10 +1,15 @@
 import { useLiveQuery } from 'dexie-react-hooks'
-import type {
-  MasteryPlan,
-  MasteryStep,
-  MasteryStepKind,
-  MasteryTier,
-  SectionDiagnosis,
+import {
+  MASTERY_COACH_NOTE_MAX_LEN,
+  MASTERY_MAX_PRIORITY_SPOTS,
+  type MasteryPlan,
+  type MasteryStep,
+  type MasteryStepKind,
+  type MasteryTier,
+  type ParentFocus,
+  type ParentSectionPin,
+  type ParentStrategyOverride,
+  type SectionDiagnosis,
 } from '../music/masteryAnalysis'
 import type { SongPlan } from '../music/sections'
 import type { SongId } from '../music/song'
@@ -46,6 +51,13 @@ const SECTION_DIAGNOSES = new Set<SectionDiagnosis>([
   'reinforce',
 ])
 const MASTERY_TIERS = new Set<MasteryTier>(['mastered', 'growing', 'shaky', 'needs-work'])
+const PARENT_STRATEGIES = new Set<ParentStrategyOverride>([
+  'auto',
+  'wrong-notes',
+  'transition',
+  'intonation',
+  'reinforce',
+])
 
 function isValidStepBounds(
   stageIndex: number,
@@ -127,6 +139,7 @@ function isValidMasteryStepShape(step: MasteryStep, plan: SongPlan): boolean {
   }
   if (step.suggestSlow !== undefined && typeof step.suggestSlow !== 'boolean') return false
   if (step.tuningCue !== undefined && typeof step.tuningCue !== 'string') return false
+  if (step.pinned !== undefined && typeof step.pinned !== 'boolean') return false
   if (typeof step.completed !== 'boolean' || typeof step.reason !== 'string') return false
   return true
 }
@@ -174,6 +187,50 @@ function normalizeMasteryPlan(
   }
 }
 
+function normalizeParentFocus(
+  focus: ParentFocus | undefined,
+  plan: SongPlan,
+): ParentFocus | undefined {
+  if (!focus || typeof focus !== 'object' || Array.isArray(focus)) return undefined
+  if (plan.stages.length <= 1) return undefined
+  if (!Array.isArray(focus.pinnedSections)) return undefined
+  if (typeof focus.updatedAt !== 'number' || !Number.isFinite(focus.updatedAt)) return undefined
+  if (focus.coachNote !== undefined && typeof focus.coachNote !== 'string') return undefined
+
+  const stage0Sections = plan.stages[0]?.sections.length ?? 0
+  const seen = new Set<number>()
+  const pinnedSections: ParentSectionPin[] = []
+  for (const pin of focus.pinnedSections) {
+    if (!pin || typeof pin !== 'object' || Array.isArray(pin)) continue
+    if (
+      !Number.isInteger(pin.sectionIndex) ||
+      pin.sectionIndex < 0 ||
+      pin.sectionIndex >= stage0Sections
+    ) {
+      continue
+    }
+    if (!PARENT_STRATEGIES.has(pin.strategy)) continue
+    if (seen.has(pin.sectionIndex)) continue
+    seen.add(pin.sectionIndex)
+    pinnedSections.push({ sectionIndex: pin.sectionIndex, strategy: pin.strategy })
+    if (pinnedSections.length >= MASTERY_MAX_PRIORITY_SPOTS) break
+  }
+
+  const trimmed =
+    typeof focus.coachNote === 'string'
+      ? focus.coachNote.trim().slice(0, MASTERY_COACH_NOTE_MAX_LEN).trimEnd()
+      : ''
+  const coachNote = trimmed.length > 0 ? trimmed : undefined
+
+  if (pinnedSections.length === 0 && !coachNote) return undefined
+
+  return {
+    pinnedSections,
+    ...(coachNote ? { coachNote } : {}),
+    updatedAt: focus.updatedAt,
+  }
+}
+
 /** Ensures stored progress still matches the song's current note structure and stage bounds. */
 export function normalizeSongProgress(
   stored: SongProgress | undefined,
@@ -187,9 +244,15 @@ export function normalizeSongProgress(
   const stage = plan.stages[stageIndex]
   const sectionIndex = Math.max(0, Math.min(stored.sectionIndex, stage.sections.length - 1))
   const repsDone = Math.max(0, Math.min(stored.repsDone, stage.repsRequired))
-  const { polishRound: rawPolishRound, masteryPlan: rawMasteryPlan, ...rest } = stored
+  const {
+    polishRound: rawPolishRound,
+    masteryPlan: rawMasteryPlan,
+    parentFocus: rawParentFocus,
+    ...rest
+  } = stored
   const polishRound = normalizePolishRound(rawPolishRound, plan)
   const masteryPlan = normalizeMasteryPlan(rawMasteryPlan, plan)
+  const parentFocus = normalizeParentFocus(rawParentFocus, plan)
   return {
     ...rest,
     stageIndex,
@@ -197,6 +260,7 @@ export function normalizeSongProgress(
     repsDone,
     ...(polishRound !== undefined ? { polishRound } : {}),
     ...(masteryPlan !== undefined ? { masteryPlan } : {}),
+    ...(parentFocus !== undefined ? { parentFocus } : {}),
   }
 }
 
@@ -204,6 +268,37 @@ export function normalizeSongProgress(
 export function dismissPolishRound(progress: SongProgress, now: number): SongProgress {
   const { polishRound: _dismissed, ...rest } = progress
   return { ...rest, updatedAt: now }
+}
+
+/**
+ * Updates `parentFocus` and derived `masteryPlan` on `progress` without touching
+ * section ladder progress or any active `polishRound`.
+ */
+export function applyParentFocus(
+  progress: SongProgress,
+  parentFocus: ParentFocus | undefined,
+  masteryPlan: MasteryPlan | undefined,
+  now: number,
+): SongProgress {
+  const { parentFocus: _prevFocus, masteryPlan: _prevPlan, ...rest } = progress
+  return {
+    ...rest,
+    ...(parentFocus !== undefined ? { parentFocus } : {}),
+    ...(masteryPlan !== undefined ? { masteryPlan } : {}),
+    updatedAt: now,
+  }
+}
+
+/**
+ * Clears `parentFocus` and updates or clears `masteryPlan` without touching
+ * section ladder progress or any active `polishRound`.
+ */
+export function clearParentFocus(
+  progress: SongProgress,
+  masteryPlan: MasteryPlan | undefined,
+  now: number,
+): SongProgress {
+  return applyParentFocus(progress, undefined, masteryPlan, now)
 }
 
 export type SectionStatus = 'done' | 'current' | 'locked'

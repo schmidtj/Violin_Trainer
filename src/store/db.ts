@@ -4,7 +4,7 @@ import type { Midi } from '../music/pitch'
 import type { NoteResult, PracticeMode } from '../music/results'
 import type { SkillId } from '../music/skills'
 import type { Song, SongId } from '../music/song'
-import type { MasteryPlan } from '../music/masteryAnalysis'
+import type { MasteryPlan, ParentFocus } from '../music/masteryAnalysis'
 import type { PolishRound } from '../music/songAnalysis'
 
 export interface Profile {
@@ -84,6 +84,8 @@ export interface SongProgress {
   polishRound?: PolishRound
   /** Active or recently completed historical-analysis Mastery Plan. */
   masteryPlan?: MasteryPlan
+  /** Parent-configured section pins and optional weekly coach note steering the Mastery Plan. */
+  parentFocus?: ParentFocus
 }
 
 export class ViolinDb extends Dexie {

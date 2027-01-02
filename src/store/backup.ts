@@ -3,6 +3,9 @@ import type {
   MasteryStep,
   MasteryStepKind,
   MasteryTier,
+  ParentFocus,
+  ParentSectionPin,
+  ParentStrategyOverride,
   SectionDiagnosis,
 } from '../music/masteryAnalysis'
 import { DURATION_BEATS, type DurationValue, type Song, type SongId, type SongNote } from '../music/song'
@@ -61,6 +64,13 @@ const SECTION_DIAGNOSES = new Set<string>([
   'reinforce',
 ])
 const MASTERY_TIERS = new Set<string>(['mastered', 'growing', 'shaky', 'needs-work'])
+const PARENT_STRATEGIES = new Set<string>([
+  'auto',
+  'wrong-notes',
+  'transition',
+  'intonation',
+  'reinforce',
+])
 
 function invalid(where: string): never {
   throw new Error(`Invalid backup: ${where}`)
@@ -360,6 +370,9 @@ function parseMasteryStep(value: unknown): MasteryStep {
   if (value.tuningCue !== undefined) {
     step.tuningCue = text(value.tuningCue, 'songProgress.masteryPlan.step.tuningCue')
   }
+  if (value.pinned !== undefined) {
+    step.pinned = flag(value.pinned, 'songProgress.masteryPlan.step.pinned')
+  }
   return step
 }
 
@@ -388,6 +401,37 @@ function parseMasteryPlan(value: unknown): MasteryPlan {
   }
 }
 
+function parseParentSectionPin(value: unknown): ParentSectionPin {
+  if (!isRecord(value)) invalid('songProgress.parentFocus.pinnedSections')
+  return {
+    sectionIndex: nonNegativeInt(
+      value.sectionIndex,
+      'songProgress.parentFocus.pinnedSections.sectionIndex',
+    ),
+    strategy: member<ParentStrategyOverride>(
+      value.strategy,
+      PARENT_STRATEGIES,
+      'songProgress.parentFocus.pinnedSections.strategy',
+    ),
+  }
+}
+
+function parseParentFocus(value: unknown): ParentFocus {
+  if (!isRecord(value)) invalid('songProgress.parentFocus')
+  const focus: ParentFocus = {
+    pinnedSections: items(
+      value.pinnedSections,
+      'songProgress.parentFocus.pinnedSections',
+      parseParentSectionPin,
+    ),
+    updatedAt: finiteNumber(value.updatedAt, 'songProgress.parentFocus.updatedAt'),
+  }
+  if (value.coachNote !== undefined) {
+    focus.coachNote = text(value.coachNote, 'songProgress.parentFocus.coachNote')
+  }
+  return focus
+}
+
 function parseSongProgress(value: unknown): SongProgress {
   if (!isRecord(value)) invalid('songProgress')
   const progress: SongProgress = {
@@ -404,6 +448,9 @@ function parseSongProgress(value: unknown): SongProgress {
   }
   if (value.masteryPlan !== undefined) {
     progress.masteryPlan = parseMasteryPlan(value.masteryPlan)
+  }
+  if (value.parentFocus !== undefined) {
+    progress.parentFocus = parseParentFocus(value.parentFocus)
   }
   return progress
 }

@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it } from 'vitest'
 import {
   analyzeSongHistory,
   buildMasteryPlan,
+  MASTERY_COACH_NOTE_MAX_LEN,
   type MasteryPlan,
+  type ParentFocus,
 } from '../music/masteryAnalysis'
 import { midi } from '../music/pitch'
 import type { NoteResult } from '../music/results'
@@ -14,6 +16,8 @@ import { exportBackup, importBackup } from './backup'
 import { ViolinDb } from './db'
 import {
   advanceSongProgress,
+  applyParentFocus,
+  clearParentFocus,
   dismissPolishRound,
   initialSongProgress,
   loadSongProgress,
@@ -574,5 +578,235 @@ describe('songProgress', () => {
       singleStagePlan,
     )
     expect(singleStage.masteryPlan).toBeUndefined()
+  })
+
+  it('applies and clears parentFocus while preserving ladder progress and polishRound, and resetSongProgress clears it', async () => {
+    const database = freshDb()
+    const polishRound = makeRoughPolishRound()
+    const baseMastery = makeMasteryPlan()
+    const start = {
+      songId: twinkle.id,
+      structureKey: plan.structureKey,
+      stageIndex: 1,
+      sectionIndex: 2,
+      repsDone: 1,
+      completed: false,
+      updatedAt: 50,
+      polishRound,
+    }
+    const parentFocus: ParentFocus = {
+      pinnedSections: [
+        { sectionIndex: 1, strategy: 'wrong-notes' },
+        { sectionIndex: 3, strategy: 'intonation' },
+      ],
+      coachNote: 'Count steady beats in Part 2',
+      updatedAt: 120,
+    }
+
+    const applied = applyParentFocus(start, parentFocus, baseMastery, 120)
+    expect(applied).toMatchObject({
+      songId: twinkle.id,
+      stageIndex: 1,
+      sectionIndex: 2,
+      repsDone: 1,
+      completed: false,
+      polishRound,
+      parentFocus,
+      masteryPlan: baseMastery,
+      updatedAt: 120,
+    })
+
+    await saveSongProgress(applied, database)
+    const loaded = await loadSongProgress(twinkle.id, plan, database)
+    expect(loaded).toMatchObject({
+      stageIndex: 1,
+      sectionIndex: 2,
+      repsDone: 1,
+      completed: false,
+      polishRound,
+      parentFocus,
+      masteryPlan: baseMastery,
+    })
+
+    const clearedWithPlan = clearParentFocus(loaded, baseMastery, 200)
+    expect(clearedWithPlan.parentFocus).toBeUndefined()
+    expect('parentFocus' in clearedWithPlan).toBe(false)
+    expect(clearedWithPlan.masteryPlan).toEqual(baseMastery)
+    expect(clearedWithPlan).toMatchObject({
+      stageIndex: 1,
+      sectionIndex: 2,
+      repsDone: 1,
+      completed: false,
+      polishRound,
+      updatedAt: 200,
+    })
+
+    const clearedAll = clearParentFocus(loaded, undefined, 210)
+    expect(clearedAll.parentFocus).toBeUndefined()
+    expect(clearedAll.masteryPlan).toBeUndefined()
+    expect('parentFocus' in clearedAll).toBe(false)
+    expect('masteryPlan' in clearedAll).toBe(false)
+    expect(clearedAll).toMatchObject({
+      stageIndex: 1,
+      sectionIndex: 2,
+      repsDone: 1,
+      completed: false,
+      polishRound,
+      updatedAt: 210,
+    })
+
+    const reset = await resetSongProgress(twinkle.id, plan, 300, database)
+    expect(reset.parentFocus).toBeUndefined()
+    expect('parentFocus' in reset).toBe(false)
+    expect(reset).toMatchObject({
+      stageIndex: 0,
+      sectionIndex: 0,
+      repsDone: 0,
+      completed: false,
+      updatedAt: 300,
+    })
+  })
+
+  it('normalizes parentFocus by dropping malformed values, filtering/capping pins, trimming coachNote, and resetting on structureKey mismatch', () => {
+    const baseProgress = {
+      songId: twinkle.id,
+      structureKey: plan.structureKey,
+      stageIndex: 1,
+      sectionIndex: 1,
+      repsDone: 2,
+      completed: false,
+      updatedAt: 50,
+    }
+
+    // Filters out-of-range, negative, non-integer, invalid-strategy, and duplicate pins, caps at 3, trims & slices coachNote
+    const longNote = `   ${'a'.repeat(MASTERY_COACH_NOTE_MAX_LEN + 25)}   `
+    const normalized = normalizeSongProgress(
+      {
+        ...baseProgress,
+        parentFocus: {
+          pinnedSections: [
+            { sectionIndex: -1, strategy: 'auto' },
+            { sectionIndex: 99, strategy: 'auto' },
+            { sectionIndex: 1.5, strategy: 'auto' },
+            { sectionIndex: 2, strategy: 'bogus' as unknown as 'auto' },
+            { sectionIndex: 1, strategy: 'wrong-notes' },
+            { sectionIndex: 1, strategy: 'intonation' }, // duplicate sectionIndex -> ignored
+            { sectionIndex: 0, strategy: 'transition' },
+            { sectionIndex: 3, strategy: 'reinforce' },
+            { sectionIndex: 4, strategy: 'auto' }, // 4th distinct valid pin -> capped at 3
+          ],
+          coachNote: longNote,
+          updatedAt: 77,
+        },
+      },
+      twinkle.id,
+      plan,
+    )
+    expect(normalized.parentFocus).toEqual({
+      pinnedSections: [
+        { sectionIndex: 1, strategy: 'wrong-notes' },
+        { sectionIndex: 0, strategy: 'transition' },
+        { sectionIndex: 3, strategy: 'reinforce' },
+      ],
+      coachNote: 'a'.repeat(MASTERY_COACH_NOTE_MAX_LEN),
+      updatedAt: 77,
+    })
+
+    // Whitespace-only coachNote is dropped; if pins remain, parentFocus is kept without coachNote
+    const whitespaceNoteWithPin = normalizeSongProgress(
+      {
+        ...baseProgress,
+        parentFocus: {
+          pinnedSections: [{ sectionIndex: 0, strategy: 'auto' }],
+          coachNote: '   \t\n  ',
+          updatedAt: 88,
+        },
+      },
+      twinkle.id,
+      plan,
+    )
+    expect(whitespaceNoteWithPin.parentFocus).toEqual({
+      pinnedSections: [{ sectionIndex: 0, strategy: 'auto' }],
+      updatedAt: 88,
+    })
+    expect('coachNote' in whitespaceNoteWithPin.parentFocus!).toBe(false)
+
+    // Empty pins + whitespace-only coachNote -> omits parentFocus completely
+    const emptyFocus = normalizeSongProgress(
+      {
+        ...baseProgress,
+        parentFocus: {
+          pinnedSections: [{ sectionIndex: 99, strategy: 'auto' }],
+          coachNote: '   ',
+          updatedAt: 88,
+        },
+      },
+      twinkle.id,
+      plan,
+    )
+    expect(emptyFocus.parentFocus).toBeUndefined()
+    expect('parentFocus' in emptyFocus).toBe(false)
+
+    // Malformed parentFocus (non-object, non-array pinnedSections, non-finite updatedAt, non-string coachNote) -> dropped
+    for (const bad of [
+      'not-an-object',
+      { pinnedSections: 'not-an-array', updatedAt: 1 },
+      { pinnedSections: [{ sectionIndex: 0, strategy: 'auto' }], updatedAt: Number.NaN },
+      { pinnedSections: [{ sectionIndex: 0, strategy: 'auto' }], coachNote: 42, updatedAt: 1 },
+    ]) {
+      const res = normalizeSongProgress(
+        {
+          ...baseProgress,
+          parentFocus: bad as unknown as ParentFocus,
+        },
+        twinkle.id,
+        plan,
+      )
+      expect(res.parentFocus).toBeUndefined()
+      expect('parentFocus' in res).toBe(false)
+      expect(res).toMatchObject({ stageIndex: 1, sectionIndex: 1, repsDone: 2, completed: false })
+    }
+
+    // 1-stage song -> omits parentFocus
+    const singleStagePlan = { ...plan, stages: [plan.stages[0]] }
+    const singleStage = normalizeSongProgress(
+      {
+        ...baseProgress,
+        stageIndex: 0,
+        parentFocus: {
+          pinnedSections: [{ sectionIndex: 0, strategy: 'auto' }],
+          coachNote: 'Keep steady bow',
+          updatedAt: 90,
+        },
+      },
+      twinkle.id,
+      singleStagePlan,
+    )
+    expect(singleStage.parentFocus).toBeUndefined()
+    expect('parentFocus' in singleStage).toBe(false)
+
+    // Changed structureKey -> resets ladder progress and omits parentFocus
+    const changedSong = normalizeSongProgress(
+      {
+        ...baseProgress,
+        structureKey: 'different-structure',
+        parentFocus: {
+          pinnedSections: [{ sectionIndex: 0, strategy: 'auto' }],
+          coachNote: 'Keep steady bow',
+          updatedAt: 90,
+        },
+      },
+      twinkle.id,
+      plan,
+    )
+    expect(changedSong.parentFocus).toBeUndefined()
+    expect('parentFocus' in changedSong).toBe(false)
+    expect(changedSong).toMatchObject({
+      structureKey: plan.structureKey,
+      stageIndex: 0,
+      sectionIndex: 0,
+      repsDone: 0,
+      completed: false,
+    })
   })
 })

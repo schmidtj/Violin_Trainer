@@ -3,6 +3,7 @@ import {
   analyzeSongHistory,
   buildMasteryPlan,
   type MasteryPlan,
+  type ParentFocus,
 } from '../music/masteryAnalysis'
 import { midi } from '../music/pitch'
 import type { NoteResult } from '../music/results'
@@ -366,5 +367,121 @@ describe('backup', () => {
       updatedAt: 300,
     })
     expect(legacyEntry?.masteryPlan).toBeUndefined()
+  })
+
+  it('round-trips parentFocus and MasteryStep.pinned in songProgress and imports legacy v1 backups without them', async () => {
+    const twinkle = BUILTIN_SONGS.find((s) => s.id === 'twinkle')!
+    const plan = buildSongPlan(twinkle)
+    const notes = playableNotes(twinkle)
+    const runResults: NoteResult[] = notes.map((n, i) =>
+      i < 4
+        ? {
+            index: n.index,
+            expected: n.midi,
+            played: midi(n.midi + 1),
+            cents: null,
+            verdict: 'wrong-note',
+            wrongTries: [midi(n.midi + 1)],
+          }
+        : {
+            index: n.index,
+            expected: n.midi,
+            played: n.midi,
+            cents: 0,
+            verdict: 'correct',
+            wrongTries: [],
+          },
+    )
+    const analysis = analyzeSongHistory(twinkle, plan, [
+      { startedAt: 100, mode: 'wait', results: runResults, accuracy: 0.8 },
+      { startedAt: 200, mode: 'play-through', results: runResults, accuracy: 0.8 },
+    ])
+    const parentFocus: ParentFocus = {
+      pinnedSections: [
+        { sectionIndex: 0, strategy: 'wrong-notes' },
+        { sectionIndex: 2, strategy: 'intonation' },
+      ],
+      coachNote: 'Slow down before Part 3',
+      updatedAt: 350,
+    }
+    const masteryPlan = buildMasteryPlan(twinkle, plan, analysis, {
+      now: 400,
+      sourceMode: 'play-through',
+      parentFocus,
+    })!
+    expect(masteryPlan).not.toBeNull()
+    expect(masteryPlan.steps.some((s) => s.pinned === true)).toBe(true)
+
+    const database = freshDb()
+    await database.songProgress.put({
+      songId: twinkle.id,
+      structureKey: plan.structureKey,
+      stageIndex: 1,
+      sectionIndex: 0,
+      repsDone: 2,
+      completed: false,
+      updatedAt: 410,
+      masteryPlan,
+      parentFocus,
+    })
+
+    const json = await exportBackup(database)
+    const restored = freshDb()
+    await importBackup(json, restored)
+    const restoredEntry = await restored.songProgress.get(twinkle.id)
+    expect(restoredEntry).toEqual({
+      songId: twinkle.id,
+      structureKey: plan.structureKey,
+      stageIndex: 1,
+      sectionIndex: 0,
+      repsDone: 2,
+      completed: false,
+      updatedAt: 410,
+      masteryPlan,
+      parentFocus,
+    })
+    expect(restoredEntry?.parentFocus).toEqual(parentFocus)
+    expect(restoredEntry?.masteryPlan?.steps.some((s) => s.pinned === true)).toBe(true)
+
+    // Legacy v1 JSON backup whose songProgress omits parentFocus and MasteryStep.pinned
+    const legacyMasteryPlan: MasteryPlan = {
+      ...masteryPlan,
+      steps: masteryPlan.steps.map(({ pinned: _pinned, ...step }) => step),
+    }
+    const legacyJson = JSON.stringify({
+      version: 1,
+      profile: [],
+      noteCards: [],
+      sessions: [],
+      songAttempts: [],
+      userSongs: [],
+      songProgress: [
+        {
+          songId: twinkle.id,
+          structureKey: plan.structureKey,
+          stageIndex: 0,
+          sectionIndex: 1,
+          repsDone: 2,
+          completed: false,
+          updatedAt: 300,
+          masteryPlan: legacyMasteryPlan,
+        },
+      ],
+    })
+    const legacyRestored = freshDb()
+    await importBackup(legacyJson, legacyRestored)
+    const legacyEntry = await legacyRestored.songProgress.get(twinkle.id)
+    expect(legacyEntry).toEqual({
+      songId: twinkle.id,
+      structureKey: plan.structureKey,
+      stageIndex: 0,
+      sectionIndex: 1,
+      repsDone: 2,
+      completed: false,
+      updatedAt: 300,
+      masteryPlan: legacyMasteryPlan,
+    })
+    expect(legacyEntry?.parentFocus).toBeUndefined()
+    expect(legacyEntry?.masteryPlan?.steps.every((s) => s.pinned === undefined)).toBe(true)
   })
 })
