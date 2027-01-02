@@ -43,9 +43,12 @@ export default function SongsPage() {
               />
               Assigned by teacher
             </label>
-            {song.source === 'user' && (
-              <Link to={`/parent/songs/${encodeURIComponent(song.id)}/edit`}>Edit</Link>
-            )}
+            <div className="song-row-actions">
+              <Link to={`/parent/songs/${encodeURIComponent(song.id)}/analysis`}>Analyze</Link>
+              {song.source === 'user' && (
+                <Link to={`/parent/songs/${encodeURIComponent(song.id)}/edit`}>Edit</Link>
+              )}
+            </div>
           </li>
         ))}
       </ul>

@@ -1,5 +1,6 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import { Fingerboard } from '../../components/Fingerboard'
 import { SKILLS, nextSkill } from '../../music/skills'
 import type { Song } from '../../music/song'
@@ -191,7 +192,9 @@ function SongStatRow({ song }: { song: Song }) {
   const stat = useSongStats(song.id)
   return (
     <tr>
-      <td>{song.title}</td>
+      <td>
+        <Link to={`/parent/songs/${encodeURIComponent(song.id)}/analysis`}>{song.title}</Link>
+      </td>
       <td>{stat ? stat.attempts : '…'}</td>
       <td>{stat ? formatPct(stat.best ?? 0) : '…'}</td>
       <td>{stat ? formatPct(stat.recent ?? 0) : '…'}</td>
