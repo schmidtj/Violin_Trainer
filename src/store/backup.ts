@@ -1,3 +1,10 @@
+import type {
+  MasteryPlan,
+  MasteryStep,
+  MasteryStepKind,
+  MasteryTier,
+  SectionDiagnosis,
+} from '../music/masteryAnalysis'
 import { DURATION_BEATS, type DurationValue, type Song, type SongId, type SongNote } from '../music/song'
 import type { PolishRound, PolishStep, PolishStepKind } from '../music/songAnalysis'
 import { STEPS, midi, type Midi, type SpelledPitch, type Step } from '../music/pitch'
@@ -38,6 +45,22 @@ const SKILL_IDS = new Set<string>(SKILLS.map((skill) => skill.id))
 const SPOTS = new Set<string>(FINGER_SPOTS.map((spot) => spot.id))
 const POLISH_STEP_KINDS = new Set<string>(['isolate', 'stitch', 'full-song'])
 const POLISH_SOURCE_MODES = new Set<string>(['wait', 'play-through'])
+const MASTERY_STEP_KINDS = new Set<string>([
+  'isolate',
+  'stitch',
+  'transition',
+  'tuning-focus',
+  'reinforce',
+  'full-song',
+])
+const SECTION_DIAGNOSES = new Set<string>([
+  'mastered',
+  'wrong-notes',
+  'transition',
+  'intonation',
+  'reinforce',
+])
+const MASTERY_TIERS = new Set<string>(['mastered', 'growing', 'shaky', 'needs-work'])
 
 function invalid(where: string): never {
   throw new Error(`Invalid backup: ${where}`)
@@ -294,6 +317,77 @@ function parsePolishRound(value: unknown): PolishRound {
   return round
 }
 
+function parseBaselineTiers(value: unknown): Record<number, MasteryTier> {
+  if (!isRecord(value)) invalid('songProgress.masteryPlan.baselineTiers')
+  const out: Record<number, MasteryTier> = {}
+  for (const [rawKey, rawTier] of Object.entries(value)) {
+    const idx = Number(rawKey)
+    if (!Number.isInteger(idx) || idx < 0 || String(idx) !== rawKey) {
+      invalid('songProgress.masteryPlan.baselineTiers')
+    }
+    out[idx] = member<MasteryTier>(rawTier, MASTERY_TIERS, 'songProgress.masteryPlan.baselineTiers')
+  }
+  return out
+}
+
+function parseMasteryStep(value: unknown): MasteryStep {
+  if (!isRecord(value)) invalid('songProgress.masteryPlan.step')
+  const step: MasteryStep = {
+    kind: member<MasteryStepKind>(value.kind, MASTERY_STEP_KINDS, 'songProgress.masteryPlan.step.kind'),
+    stageIndex: nonNegativeInt(value.stageIndex, 'songProgress.masteryPlan.step.stageIndex'),
+    sectionIndex: nonNegativeInt(value.sectionIndex, 'songProgress.masteryPlan.step.sectionIndex'),
+    targetSectionIndices: items(
+      value.targetSectionIndices,
+      'songProgress.masteryPlan.step.targetSectionIndices',
+      (m) => nonNegativeInt(m, 'songProgress.masteryPlan.step.targetSectionIndices'),
+    ),
+    diagnosis: member<SectionDiagnosis>(
+      value.diagnosis,
+      SECTION_DIAGNOSES,
+      'songProgress.masteryPlan.step.diagnosis',
+    ),
+    repsRequired: positiveInt(value.repsRequired, 'songProgress.masteryPlan.step.repsRequired'),
+    repsDone: nonNegativeInt(value.repsDone, 'songProgress.masteryPlan.step.repsDone'),
+    completed: flag(value.completed, 'songProgress.masteryPlan.step.completed'),
+    reason: text(value.reason, 'songProgress.masteryPlan.step.reason'),
+  }
+  if (value.groupId !== undefined) {
+    step.groupId = nonNegativeInt(value.groupId, 'songProgress.masteryPlan.step.groupId')
+  }
+  if (value.suggestSlow !== undefined) {
+    step.suggestSlow = flag(value.suggestSlow, 'songProgress.masteryPlan.step.suggestSlow')
+  }
+  if (value.tuningCue !== undefined) {
+    step.tuningCue = text(value.tuningCue, 'songProgress.masteryPlan.step.tuningCue')
+  }
+  return step
+}
+
+function parseMasteryPlan(value: unknown): MasteryPlan {
+  if (!isRecord(value)) invalid('songProgress.masteryPlan')
+  return {
+    generatedAt: finiteNumber(value.generatedAt, 'songProgress.masteryPlan.generatedAt'),
+    basedOnLatestAttemptAt: finiteNumber(
+      value.basedOnLatestAttemptAt,
+      'songProgress.masteryPlan.basedOnLatestAttemptAt',
+    ),
+    sourceMode: member<'wait' | 'play-through'>(
+      value.sourceMode,
+      POLISH_SOURCE_MODES,
+      'songProgress.masteryPlan.sourceMode',
+    ),
+    isMaintenance: flag(value.isMaintenance, 'songProgress.masteryPlan.isMaintenance'),
+    baselineTiers: parseBaselineTiers(value.baselineTiers),
+    steps: items(value.steps, 'songProgress.masteryPlan.steps', parseMasteryStep),
+    currentStepIndex: nonNegativeInt(
+      value.currentStepIndex,
+      'songProgress.masteryPlan.currentStepIndex',
+    ),
+    completed: flag(value.completed, 'songProgress.masteryPlan.completed'),
+    updatedAt: finiteNumber(value.updatedAt, 'songProgress.masteryPlan.updatedAt'),
+  }
+}
+
 function parseSongProgress(value: unknown): SongProgress {
   if (!isRecord(value)) invalid('songProgress')
   const progress: SongProgress = {
@@ -307,6 +401,9 @@ function parseSongProgress(value: unknown): SongProgress {
   }
   if (value.polishRound !== undefined) {
     progress.polishRound = parsePolishRound(value.polishRound)
+  }
+  if (value.masteryPlan !== undefined) {
+    progress.masteryPlan = parseMasteryPlan(value.masteryPlan)
   }
   return progress
 }

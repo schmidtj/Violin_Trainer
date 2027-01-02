@@ -1,4 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest'
+import {
+  analyzeSongHistory,
+  buildMasteryPlan,
+  type MasteryPlan,
+} from '../music/masteryAnalysis'
 import { midi } from '../music/pitch'
 import type { NoteResult } from '../music/results'
 import { buildSongPlan } from '../music/sections'
@@ -235,5 +240,131 @@ describe('backup', () => {
       updatedAt: 300,
     })
     expect(legacyEntry?.polishRound).toBeUndefined()
+  })
+
+  it('round-trips masteryPlan in songProgress and imports legacy v1 backups without masteryPlan', async () => {
+    const twinkle = BUILTIN_SONGS.find((s) => s.id === 'twinkle')!
+    const plan = buildSongPlan(twinkle)
+    const notes = playableNotes(twinkle)
+    const runResults: NoteResult[] = notes.map((n, i) => {
+      if (i < 4) {
+        return {
+          index: n.index,
+          expected: n.midi,
+          played: midi(n.midi + 1),
+          cents: null,
+          verdict: 'wrong-note',
+          wrongTries: [midi(n.midi + 1)],
+        }
+      }
+      if (i >= 16 && i < 24) {
+        return {
+          index: n.index,
+          expected: n.midi,
+          played: n.midi,
+          cents: -22,
+          verdict: 'out-of-tune',
+          wrongTries: [],
+        }
+      }
+      return {
+        index: n.index,
+        expected: n.midi,
+        played: n.midi,
+        cents: 0,
+        verdict: 'correct',
+        wrongTries: [],
+      }
+    })
+    const analysis = analyzeSongHistory(twinkle, plan, [
+      { startedAt: 100, mode: 'wait', results: runResults, accuracy: 0.7 },
+      { startedAt: 200, mode: 'play-through', results: runResults, accuracy: 0.7 },
+      { startedAt: 300, mode: 'play-through', results: runResults, accuracy: 0.7 },
+    ])
+    const generated = buildMasteryPlan(twinkle, plan, analysis, {
+      now: 400,
+      sourceMode: 'play-through',
+    })!
+    expect(generated).not.toBeNull()
+
+    const masteryPlan: MasteryPlan = {
+      ...generated,
+      steps: generated.steps.map((s, idx) =>
+        idx === 0
+          ? {
+              ...s,
+              suggestSlow: true,
+              tuningCue: 'Keep 1st finger slightly higher',
+              groupId: 0,
+              targetSectionIndices: [0, 1],
+            }
+          : s,
+      ),
+    }
+
+    const database = freshDb()
+    await database.songProgress.put({
+      songId: twinkle.id,
+      structureKey: plan.structureKey,
+      stageIndex: 1,
+      sectionIndex: 2,
+      repsDone: 1,
+      completed: false,
+      updatedAt: 500,
+      masteryPlan,
+    })
+
+    const json = await exportBackup(database)
+    const restored = freshDb()
+    await importBackup(json, restored)
+    const restoredEntry = await restored.songProgress.get(twinkle.id)
+    expect(restoredEntry).toEqual({
+      songId: twinkle.id,
+      structureKey: plan.structureKey,
+      stageIndex: 1,
+      sectionIndex: 2,
+      repsDone: 1,
+      completed: false,
+      updatedAt: 500,
+      masteryPlan,
+    })
+    expect(restoredEntry?.masteryPlan?.baselineTiers).toEqual(masteryPlan.baselineTiers)
+    expect(restoredEntry?.masteryPlan?.steps[0].targetSectionIndices).toEqual([0, 1])
+    expect(restoredEntry?.masteryPlan?.steps[0].suggestSlow).toBe(true)
+    expect(restoredEntry?.masteryPlan?.steps[0].tuningCue).toBe('Keep 1st finger slightly higher')
+
+    // Legacy v1 JSON backup whose songProgress omits masteryPlan (and polishRound)
+    const legacyJson = JSON.stringify({
+      version: 1,
+      profile: [],
+      noteCards: [],
+      sessions: [],
+      songAttempts: [],
+      userSongs: [],
+      songProgress: [
+        {
+          songId: twinkle.id,
+          structureKey: plan.structureKey,
+          stageIndex: 0,
+          sectionIndex: 1,
+          repsDone: 2,
+          completed: false,
+          updatedAt: 300,
+        },
+      ],
+    })
+    const legacyRestored = freshDb()
+    await importBackup(legacyJson, legacyRestored)
+    const legacyEntry = await legacyRestored.songProgress.get(twinkle.id)
+    expect(legacyEntry).toEqual({
+      songId: twinkle.id,
+      structureKey: plan.structureKey,
+      stageIndex: 0,
+      sectionIndex: 1,
+      repsDone: 2,
+      completed: false,
+      updatedAt: 300,
+    })
+    expect(legacyEntry?.masteryPlan).toBeUndefined()
   })
 })

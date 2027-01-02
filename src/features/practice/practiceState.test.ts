@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import type { MasteryPlan } from '../../music/masteryAnalysis'
 import { midi } from '../../music/pitch'
 import type { NoteResult } from '../../music/results'
 import { buildSongPlan } from '../../music/sections'
@@ -6,6 +7,7 @@ import { playableNotes } from '../../music/song'
 import { buildPolishRound, type PolishRound } from '../../music/songAnalysis'
 import { BUILTIN_SONGS } from '../../songs/library'
 import {
+  activeMasteryStep,
   activePolishStep,
   activeSection,
   activeStage,
@@ -252,5 +254,231 @@ describe('practiceState', () => {
     })
     expect(backToGuided.setup).toEqual({ mode: 'guided', stageIndex: 0, sectionIndex: 0 })
     expect(backToGuided.polishRound).toBeUndefined()
+  })
+
+  function makeTwinkleMasteryPlan(sourceMode: 'wait' | 'play-through'): MasteryPlan {
+    return {
+      generatedAt: 1000,
+      basedOnLatestAttemptAt: 900,
+      sourceMode,
+      isMaintenance: false,
+      baselineTiers: { 0: 'needs-work', 1: 'shaky', 2: 'growing', 3: 'mastered' },
+      steps: [
+        {
+          kind: 'isolate',
+          stageIndex: 0,
+          sectionIndex: 0,
+          groupId: 0,
+          targetSectionIndices: [0],
+          diagnosis: 'wrong-notes',
+          repsRequired: 3,
+          repsDone: 0,
+          completed: false,
+          reason: 'Isolate Part 1',
+        },
+        {
+          kind: 'stitch',
+          stageIndex: 1,
+          sectionIndex: 0,
+          groupId: 0,
+          targetSectionIndices: [0, 1],
+          diagnosis: 'wrong-notes',
+          repsRequired: 2,
+          repsDone: 0,
+          completed: false,
+          reason: 'Stitch Parts 1–2',
+        },
+        {
+          kind: 'transition',
+          stageIndex: 1,
+          sectionIndex: 0,
+          groupId: 0,
+          targetSectionIndices: [0, 1],
+          diagnosis: 'transition',
+          repsRequired: 3,
+          repsDone: 0,
+          completed: false,
+          reason: 'Bridge Parts 1–2',
+        },
+        {
+          kind: 'tuning-focus',
+          stageIndex: 0,
+          sectionIndex: 1,
+          groupId: 0,
+          targetSectionIndices: [1],
+          diagnosis: 'intonation',
+          repsRequired: 3,
+          repsDone: 0,
+          completed: false,
+          tuningCue: 'D string · High 2nd finger was a bit sharp',
+          reason: 'Tune Part 2',
+        },
+        {
+          kind: 'reinforce',
+          stageIndex: 1,
+          sectionIndex: 1,
+          groupId: 1,
+          targetSectionIndices: [2],
+          diagnosis: 'reinforce',
+          repsRequired: 2,
+          repsDone: 0,
+          completed: false,
+          reason: 'Reinforce Part 3 in context',
+        },
+        {
+          kind: 'full-song',
+          stageIndex: 2,
+          sectionIndex: 0,
+          targetSectionIndices: [0, 1, 2],
+          diagnosis: 'reinforce',
+          repsRequired: 1,
+          repsDone: 0,
+          completed: false,
+          reason: 'Play the full song to check your progress',
+        },
+      ],
+      currentStepIndex: 0,
+      completed: false,
+      updatedAt: 1000,
+    }
+  }
+
+  it('slices mastery drill steps to their stage/section, uses loop mode, and records section measures', () => {
+    const twinkle = BUILTIN_SONGS.find((s) => s.id === 'twinkle')!
+    const allNotes = playableNotes(twinkle)
+    const plan = buildSongPlan(twinkle)
+    const masteryPlan = makeTwinkleMasteryPlan('wait')
+
+    const drillIndices = masteryPlan.steps
+      .map((step, index) => ({ step, index }))
+      .filter(({ step }) => step.kind !== 'full-song')
+    expect(drillIndices.map(({ step }) => step.kind)).toEqual([
+      'isolate',
+      'stitch',
+      'transition',
+      'tuning-focus',
+      'reinforce',
+    ])
+
+    for (const { step, index } of drillIndices) {
+      const targetSection = plan.stages[step.stageIndex].sections[step.sectionIndex]
+      let state = initPractice(allNotes, plan, { mode: 'mastery', stepIndex: index }, 25, undefined, masteryPlan)
+      expect(state.follower.mode).toBe('loop')
+      expect(state.follower.notes).toEqual(allNotes.slice(targetSection.startIndex, targetSection.endIndex + 1))
+
+      for (const n of state.follower.notes) {
+        state = practiceReducer(state, {
+          type: 'note-start',
+          note: { midi: n.midi, cents: 0, startTime: 0, endTime: 0.2, hz: 440 },
+        })
+      }
+      expect(state.follower.status).toBe('finished')
+      const recorded = attemptFrom(state, twinkle.id, 0, 5000)
+      expect(recorded?.attempt.mode).toBe('loop')
+      expect(recorded?.attempt.measures).toEqual(targetSection.measureRange)
+    }
+  })
+
+  it('runs mastery full-song step in sourceMode, omits measures when completed, and records partial measures when stopped early', () => {
+    const twinkle = BUILTIN_SONGS.find((s) => s.id === 'twinkle')!
+    const allNotes = playableNotes(twinkle)
+    const plan = buildSongPlan(twinkle)
+
+    for (const sourceMode of ['wait', 'play-through'] as const) {
+      const masteryPlan = makeTwinkleMasteryPlan(sourceMode)
+      const fullIndex = masteryPlan.steps.findIndex((s) => s.kind === 'full-song')
+      expect(fullIndex).toBeGreaterThanOrEqual(0)
+
+      let state = initPractice(allNotes, plan, { mode: 'mastery', stepIndex: fullIndex }, 25, undefined, masteryPlan)
+      expect(state.follower.mode).toBe(sourceMode)
+      expect(state.follower.notes).toHaveLength(allNotes.length)
+
+      const earlyCount = MIN_JUDGED_NOTES + 1
+      for (const n of state.follower.notes.slice(0, earlyCount)) {
+        state = practiceReducer(state, {
+          type: 'note-start',
+          note: { midi: n.midi, cents: 0, startTime: 0, endTime: 0.2, hz: 440 },
+        })
+      }
+      expect(state.follower.status).toBe('playing')
+      const partial = attemptFrom(state, twinkle.id, 0, 3000)
+      expect(partial?.attempt.mode).toBe(sourceMode)
+      expect(partial?.attempt.measures).toEqual([
+        allNotes[0].measureIndex,
+        allNotes[earlyCount - 1].measureIndex,
+      ])
+
+      for (const n of state.follower.notes.slice(earlyCount)) {
+        state = practiceReducer(state, {
+          type: 'note-start',
+          note: { midi: n.midi, cents: 0, startTime: 0, endTime: 0.2, hz: 440 },
+        })
+      }
+      expect(state.follower.status).toBe('finished')
+      const completed = attemptFrom(state, twinkle.id, 0, 20000)
+      expect(completed?.attempt.mode).toBe(sourceMode)
+      expect(completed?.attempt.measures).toBeUndefined()
+    }
+  })
+
+  it('handles setup action for mastery mode, preserving masteryPlan when omitted and clearing when undefined', () => {
+    const twinkle = BUILTIN_SONGS.find((s) => s.id === 'twinkle')!
+    const allNotes = playableNotes(twinkle)
+    const plan = buildSongPlan(twinkle)
+    const masteryPlan = makeTwinkleMasteryPlan('wait')
+    const updatedPlan: MasteryPlan = { ...masteryPlan, currentStepIndex: 2, updatedAt: 2000 }
+
+    const initial = initPractice(allNotes, plan, { mode: 'guided', stageIndex: 0, sectionIndex: 0 }, 25)
+    expect(initial.masteryPlan).toBeUndefined()
+
+    const inMastery = practiceReducer(initial, {
+      type: 'setup',
+      setup: { mode: 'mastery', stepIndex: 0 },
+      masteryPlan,
+    })
+    expect(inMastery.setup).toEqual({ mode: 'mastery', stepIndex: 0 })
+    expect(inMastery.masteryPlan).toEqual(masteryPlan)
+    expect(activeMasteryStep(inMastery.masteryPlan, inMastery.setup)).toEqual(masteryPlan.steps[0])
+    expect(activeStage(plan, inMastery.setup, undefined, inMastery.masteryPlan)?.index).toBe(
+      masteryPlan.steps[0].stageIndex,
+    )
+    expect(activeSection(plan, inMastery.setup, undefined, inMastery.masteryPlan)?.index).toBe(
+      masteryPlan.steps[0].sectionIndex,
+    )
+    expect(practiceNotes(allNotes, plan, inMastery.setup, undefined, inMastery.masteryPlan)).toEqual(
+      inMastery.follower.notes,
+    )
+
+    // Omitting masteryPlan preserves state.masteryPlan
+    const preserved = practiceReducer(inMastery, {
+      type: 'setup',
+      setup: { mode: 'mastery', stepIndex: 1 },
+    })
+    expect(preserved.setup).toEqual({ mode: 'mastery', stepIndex: 1 })
+    expect(preserved.masteryPlan).toEqual(masteryPlan)
+    expect(preserved.follower.notes).toEqual(
+      practiceNotes(allNotes, plan, preserved.setup, undefined, masteryPlan),
+    )
+
+    // Passing updated masteryPlan replaces state.masteryPlan
+    const updated = practiceReducer(preserved, {
+      type: 'setup',
+      setup: { mode: 'mastery', stepIndex: 2 },
+      masteryPlan: updatedPlan,
+    })
+    expect(updated.setup).toEqual({ mode: 'mastery', stepIndex: 2 })
+    expect(updated.masteryPlan).toEqual(updatedPlan)
+    expect(updated.follower.notes).toEqual(
+      practiceNotes(allNotes, plan, updated.setup, undefined, updatedPlan),
+    )
+
+    // Explicitly passing masteryPlan: undefined clears state.masteryPlan
+    const backToGuided = practiceReducer(updated, {
+      type: 'setup',
+      setup: { mode: 'guided', stageIndex: 0, sectionIndex: 0 },
+      masteryPlan: undefined,
+    })
+    expect(backToGuided.setup).toEqual({ mode: 'guided', stageIndex: 0, sectionIndex: 0 })
+    expect(backToGuided.masteryPlan).toBeUndefined()
   })
 })

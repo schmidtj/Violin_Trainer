@@ -256,6 +256,10 @@ export function useSongStats(songId: SongId): SongStat | undefined {
   }, [songId])
 }
 
+export function useSongAttempts(songId: SongId): SongAttempt[] | undefined {
+  return useLiveQuery(() => db.songAttempts.where('songId').equals(songId).toArray(), [songId])
+}
+
 export function useMostMissedNotes(limit: number): MissedNote[] | undefined {
   return useLiveQuery(async () => mostMissedNotes(await db.songAttempts.toArray(), limit), [limit])
 }

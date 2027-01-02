@@ -314,6 +314,200 @@
   border-right: 2px solid #ece3f7;
 }
 
+/* Mastery plan health map & inspector */
+.mastery-stale-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 0.75rem;
+  padding: 0.55rem 0.85rem;
+  border-radius: 12px;
+  background: var(--warn-soft);
+  color: var(--ink);
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+
+.mastery-stale-banner button {
+  padding: 0.35em 0.8em;
+  font-size: 0.9rem;
+  border-radius: 999px;
+}
+
+.mastery-map {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(6.2rem, 1fr));
+  gap: 0.45rem;
+}
+
+.mastery-tile {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.15rem;
+  padding: 0.5rem 0.4rem;
+  border-radius: 14px;
+  border: 2px solid transparent;
+  box-shadow: none;
+  text-align: center;
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: var(--ink);
+  background: #f5f2f9;
+}
+
+.mastery-tile.is-mastered {
+  background: var(--good-soft);
+  color: #1f6d3f;
+}
+
+.mastery-tile.is-growing {
+  background: #edf5ff;
+  color: #26598f;
+}
+
+.mastery-tile.is-shaky {
+  background: var(--warn-soft);
+  color: #7c4f00;
+}
+
+.mastery-tile.is-needs-work {
+  background: var(--oops-soft);
+  color: #8c2a2a;
+}
+
+.mastery-tile.is-inspected {
+  border-color: var(--brand);
+  box-shadow: 0 0 0 2px rgb(122 76 194 / 18%);
+}
+
+.mastery-tile-icon {
+  font-size: 1.05rem;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.mastery-tile-label {
+  font-size: 0.88rem;
+  line-height: 1.15;
+}
+
+.mastery-tile-tier {
+  font-size: 0.72rem;
+  font-weight: 700;
+  opacity: 0.85;
+}
+
+.mastery-inspector {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.45rem;
+  padding: 0.75rem 0.9rem;
+  border-radius: 14px;
+  background: #f8f4fc;
+  border: 2px solid #e7dcf5;
+}
+
+.mastery-inspector-head {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem 0.75rem;
+}
+
+.mastery-inspector-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.mastery-tier-badge,
+.mastery-trend-badge {
+  display: inline-block;
+  padding: 0.12rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 800;
+  background: white;
+  color: var(--muted);
+}
+
+.mastery-tier-badge.is-mastered {
+  background: var(--good-soft);
+  color: #1f6d3f;
+}
+
+.mastery-tier-badge.is-growing {
+  background: #edf5ff;
+  color: #26598f;
+}
+
+.mastery-tier-badge.is-shaky {
+  background: var(--warn-soft);
+  color: #7c4f00;
+}
+
+.mastery-tier-badge.is-needs-work {
+  background: var(--oops-soft);
+  color: #8c2a2a;
+}
+
+.mastery-inspector-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.9rem;
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.mastery-inspector-summary {
+  margin: 0;
+  font-size: 0.95rem;
+  color: var(--ink);
+}
+
+.practice-tuning-cue,
+.practice-slow-tip {
+  flex-basis: 100%;
+  margin: 0.15rem 0 0;
+  padding: 0.35rem 0.7rem;
+  border-radius: 10px;
+  font-size: 0.9rem;
+  font-weight: 700;
+}
+
+.practice-tuning-cue {
+  background: var(--warn-soft);
+  color: #6f4500;
+}
+
+.practice-slow-tip {
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
+.practice-levelups {
+  margin: 0;
+  padding: 0.45rem 0.9rem;
+  list-style: none;
+  border-radius: 12px;
+  background: var(--good-soft);
+  color: #1f6d3f;
+  font-weight: 800;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
 /* Section repetition bar inside controls card */
 .practice-section-bar {
   display: flex;
@@ -695,6 +889,21 @@ a.song-card:hover {
   border-radius: 999px;
   font-size: 0.85rem;
   font-weight: 800;
+}
+
+.song-card-mastery {
+  color: var(--brand);
+  background: #f4effc;
+  align-self: flex-start;
+  padding: 0.14rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.85rem;
+  font-weight: 800;
+}
+
+.song-card-mastery.is-mastered {
+  color: #1f6d3f;
+  background: var(--good-soft);
 }
 
 .song-card.is-locked {

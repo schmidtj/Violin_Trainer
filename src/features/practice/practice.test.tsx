@@ -3,13 +3,18 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MicPermissionError, startMicrophone } from '../../audio/microphone'
 import { playMelody } from '../../audio/synth'
+import {
+  analyzeSongHistory,
+  buildMasteryPlan,
+  type MasteryPlan,
+} from '../../music/masteryAnalysis'
 import { midi } from '../../music/pitch'
 import type { NoteResult } from '../../music/results'
 import { buildSongPlan } from '../../music/sections'
 import { playableNotes, type SongId } from '../../music/song'
 import { buildPolishRound, type PolishRound } from '../../music/songAnalysis'
 import { BUILTIN_SONGS } from '../../songs/library'
-import { db } from '../../store/db'
+import { db, type SongAttempt } from '../../store/db'
 import { loadProfile, updateProfile } from '../../store/profile'
 import { saveSongProgress } from '../../store/songProgress'
 import PracticePage from './PracticePage'
@@ -692,5 +697,518 @@ describe('SongListPage', () => {
     const twinkleLink = within(mine).getByRole('link', { name: /Twinkle/ })
     expect(await within(twinkleLink).findByRole('img', { name: '3 of 3 stars' })).toBeInTheDocument()
     expect(await within(twinkleLink).findByText('✨ 2 spots to polish')).toBeInTheDocument()
+  })
+
+  it('displays mastery badge for songs with 2+ full-song runs', async () => {
+    const twinkle = BUILTIN_SONGS.find((s) => s.id === 'twinkle')!
+    const lightly = BUILTIN_SONGS.find((s) => s.id === 'lightly-row')!
+    const makeResults = (song: typeof twinkle, wrongIndices: number[] = []): NoteResult[] => {
+      const wrong = new Set(wrongIndices)
+      return playableNotes(song).map((n, i) => ({
+        index: n.index,
+        expected: n.midi,
+        played: wrong.has(i) ? midi(n.midi + 1) : n.midi,
+        cents: 0,
+        verdict: wrong.has(i) ? 'wrong-note' : 'correct',
+        wrongTries: wrong.has(i) ? [midi(n.midi + 1)] : [],
+      }))
+    }
+    const lightlyPlan = buildSongPlan(lightly)
+    const mixedLightly = makeResults(lightly, [2, 10])
+    const expectedLightly = analyzeSongHistory(lightly, lightlyPlan, [
+      { startedAt: 10, mode: 'wait', results: mixedLightly, accuracy: 0.9 },
+      { startedAt: 20, mode: 'wait', results: mixedLightly, accuracy: 0.9 },
+    ])
+
+    await db.songAttempts.bulkAdd([
+      { songId: twinkle.id, startedAt: 10, durationMs: 1000, mode: 'wait', results: makeResults(twinkle), accuracy: 1 },
+      { songId: twinkle.id, startedAt: 20, durationMs: 1000, mode: 'wait', results: makeResults(twinkle), accuracy: 1 },
+      { songId: lightly.id, startedAt: 10, durationMs: 1000, mode: 'wait', results: mixedLightly, accuracy: 0.9 },
+      { songId: lightly.id, startedAt: 20, durationMs: 1000, mode: 'wait', results: mixedLightly, accuracy: 0.9 },
+    ])
+
+    renderAt('/songs')
+    const mine = await screen.findByRole('region', { name: 'Your songs' })
+    const twinkleLink = within(mine).getByRole('link', { name: /Twinkle/ })
+    expect(await within(twinkleLink).findByRole('img', { name: '3 of 3 stars' })).toBeInTheDocument()
+    expect(await within(twinkleLink).findByText('🏆 Mastered')).toBeInTheDocument()
+
+    const lightlyLink = within(mine).getByRole('link', { name: /Lightly Row/ })
+    expect(await within(lightlyLink).findByRole('img', { name: '3 of 3 stars' })).toBeInTheDocument()
+    expect(
+      await within(lightlyLink).findByText(
+        `🎯 ${expectedLightly.masteredCount}/${expectedLightly.totalSections} mastered`,
+      ),
+    ).toBeInTheDocument()
+  })
+})
+
+describe('Mastery Plan integration', () => {
+  function makeTwinkleAttempt(
+    startedAt: number,
+    customize?: (n: ReturnType<typeof playableNotes>[number], i: number) => Partial<NoteResult>,
+    measures?: [number, number],
+  ): SongAttempt {
+    const twinkle = BUILTIN_SONGS.find((s) => s.id === 'twinkle')!
+    const all = playableNotes(twinkle)
+    const slice = measures
+      ? all.filter((n) => n.measureIndex >= measures[0] && n.measureIndex <= measures[1])
+      : all
+    const results: NoteResult[] = slice.map((n, idx) => {
+      const base: NoteResult = {
+        index: n.index,
+        expected: n.midi,
+        played: n.midi,
+        cents: 0,
+        verdict: 'correct',
+        wrongTries: [],
+      }
+      return { ...base, ...(customize?.(n, idx) ?? {}) }
+    })
+    const correctCount = results.filter((r) => r.verdict === 'correct' && r.wrongTries.length === 0).length
+    return {
+      songId: twinkle.id,
+      startedAt,
+      durationMs: 2000,
+      mode: measures ? 'loop' : 'wait',
+      ...(measures ? { measures } : {}),
+      results,
+      accuracy: results.length > 0 ? correctCount / results.length : 1,
+    }
+  }
+
+  function makeTwinklePolishRound(wrongNoteIndices: number[]): PolishRound {
+    const twinkle = BUILTIN_SONGS.find((s) => s.id === 'twinkle')!
+    const plan = buildSongPlan(twinkle)
+    const wrong = new Set(wrongNoteIndices)
+    const results: NoteResult[] = playableNotes(twinkle).map((n, i) => ({
+      index: n.index,
+      expected: n.midi,
+      played: wrong.has(i) ? midi(n.midi + 1) : n.midi,
+      cents: 0,
+      verdict: wrong.has(i) ? 'wrong-note' : 'correct',
+      wrongTries: wrong.has(i) ? [midi(n.midi + 1)] : [],
+    }))
+    return buildPolishRound(twinkle, plan, results, { now: 100, sourceMode: 'wait' })!
+  }
+
+  it('unlocks Mastery plan tab after 2 full-song runs, shows Section Health Map + inline Inspector, and keeps Polish latest run as default', async () => {
+    const twinkle = BUILTIN_SONGS.find((s) => s.id === 'twinkle')!
+    const plan = buildSongPlan(twinkle)
+    const badPart1 = (n: ReturnType<typeof playableNotes>[number]) =>
+      n.index === 2 || n.index === 4
+        ? { played: midi(n.midi + 1), verdict: 'wrong-note' as const, wrongTries: [midi(n.midi + 1)] }
+        : {}
+
+    await db.songAttempts.bulkAdd([
+      makeTwinkleAttempt(1000, badPart1),
+      makeTwinkleAttempt(2000, badPart1),
+    ])
+    await saveSongProgress({
+      songId: twinkle.id,
+      structureKey: plan.structureKey,
+      stageIndex: 2,
+      sectionIndex: 0,
+      repsDone: 0,
+      completed: true,
+      polishRound: makeTwinklePolishRound([2]),
+      updatedAt: 2000,
+    })
+
+    await openTwinkle()
+    expect(screen.getByRole('radio', { name: /Polish latest run/ })).toHaveAttribute('aria-checked', 'true')
+    const masteryTab = await screen.findByRole('radio', { name: /Mastery plan/ })
+    expect(masteryTab).toBeInTheDocument()
+
+    fireEvent.click(masteryTab)
+    expect(masteryTab).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByText(/5 of 6 sections mastered/)).toBeInTheDocument()
+
+    const healthMap = screen.getByRole('list', { name: 'Section health map' })
+    const part1Tile = within(healthMap).getByRole('button', { name: /Part 1/ })
+    fireEvent.click(part1Tile)
+
+    const inspector = screen.getByLabelText('Part 1 details')
+    expect(within(inspector).getByText(/Recurring wrong notes or hesitations/)).toBeInTheDocument()
+    const practiceBtn = within(inspector).getByRole('button', { name: 'Practice Part 1' })
+    expect(practiceBtn).toBeInTheDocument()
+    fireEvent.click(practiceBtn)
+    expect(screen.getByRole('radio', { name: /Mastery plan/ })).toHaveAttribute('aria-checked', 'true')
+  })
+
+  it('executes diagnostic Suzuki steps (tuning-focus 90% gate & transition phrase), keeps Mastery drills from triggering stale banner, and exits cleanly via Listen first', async () => {
+    const twinkle = BUILTIN_SONGS.find((s) => s.id === 'twinkle')!
+    const plan = buildSongPlan(twinkle)
+    const mixedRun = (n: ReturnType<typeof playableNotes>[number]) => {
+      if (n.index === 4 || n.index === 5) {
+        return { verdict: 'out-of-tune' as const, cents: 25 }
+      }
+      if (n.index === 16) {
+        return { played: midi(n.midi + 1), verdict: 'wrong-note' as const, wrongTries: [midi(n.midi + 1)] }
+      }
+      return {}
+    }
+    const attempts: SongAttempt[] = [
+      makeTwinkleAttempt(1000, mixedRun),
+      makeTwinkleAttempt(2000, mixedRun),
+      makeTwinkleAttempt(2100, undefined, [4, 5]),
+      makeTwinkleAttempt(2200, undefined, [4, 5]),
+    ]
+    await db.songAttempts.bulkAdd(attempts)
+    await saveSongProgress({
+      songId: twinkle.id,
+      structureKey: plan.structureKey,
+      stageIndex: 2,
+      sectionIndex: 0,
+      repsDone: 0,
+      completed: true,
+      polishRound: makeTwinklePolishRound([16]),
+      updatedAt: 2200,
+    })
+
+    const { container } = await openTwinkle()
+    fireEvent.click(await screen.findByRole('radio', { name: /Mastery plan/ }))
+
+    // Transition step (Longer Part 2) ranks first by priority; click the unlocked tuning-focus step (Part 1)
+    const masterySteps = await screen.findByRole('list', { name: 'Mastery steps' })
+    expect(within(masterySteps).getByRole('button', { name: /Longer Part 2/ })).toBeEnabled()
+    fireEvent.click(within(masterySteps).getByRole('button', { name: /Part 1/ }))
+
+    // Controls bar shows tuning cue and slow tip on the tuning-focus step
+    expect(await screen.findByText(/1st finger on E string tends sharp/)).toBeInTheDocument()
+    expect(screen.getByText(/🐌 Tip: try listening slowly first/)).toBeInTheDocument()
+
+    await startPlaying()
+    // Play both F# notes sharp (40 cents) -> smoothness 6/7 = 0.857 < 0.90 -> tuning retry
+    play('A', 'A', 'E', 'E')
+    fireEvent.change(within(screen.getByTestId('sim-panel')).getByRole('slider'), { target: { value: '40' } })
+    play('F#', 'F#')
+    fireEvent.change(within(screen.getByTestId('sim-panel')).getByRole('slider'), { target: { value: '0' } })
+    play('E')
+
+    expect(await screen.findByText('Almost! Keep every note centered in tune.')).toBeInTheDocument()
+    // Wait for Dexie live query to pick up the failed drill attempt and confirm NO stale banner appears
+    await waitFor(async () => expect(await db.songAttempts.count()).toBe(5))
+    expect(screen.queryByText('New practice data ready')).toBeNull()
+
+    // 3 clean reps pass tuning-focus (Part 1)
+    play(...TWINKLE_P1)
+    expect(await screen.findByText('Nice! 1 of 3 — play it again!')).toBeInTheDocument()
+    play(...TWINKLE_P1)
+    expect(await screen.findByText('Awesome! 2 of 3 — one more time!')).toBeInTheDocument()
+    play(...TWINKLE_P1)
+    expect(await screen.findByRole('heading', { name: 'You nailed Part 1!' })).toBeInTheDocument()
+
+    // Advance to the Stage 1 transition phrase (Longer Part 2: TWINKLE_B + TWINKLE_B)
+    fireEvent.click(screen.getByRole('button', { name: '▶ Next: Longer Part 2' }))
+    expect(container.querySelectorAll('.practice-staff [data-playable]')).toHaveLength(14)
+
+    await startPlaying()
+    play(...TWINKLE_B, ...TWINKLE_B)
+    expect(await screen.findByText('Nice! 1 of 3 — play it again!')).toBeInTheDocument()
+    play(...TWINKLE_B, ...TWINKLE_B)
+    expect(await screen.findByText('Awesome! 2 of 3 — one more time!')).toBeInTheDocument()
+    play(...TWINKLE_B, ...TWINKLE_B)
+    expect(await screen.findByRole('heading', { name: 'You nailed Longer Part 2!' })).toBeInTheDocument()
+
+    // Full-song check-in is now unlocked
+    fireEvent.click(screen.getByRole('button', { name: '🎵 Play full song' }))
+    expect(container.querySelectorAll('.practice-staff [data-playable]')).toHaveLength(42)
+
+    await startPlaying()
+    play(...TWINKLE_FULL)
+    expect(await screen.findByRole('heading', { name: '🏆 Song Mastered!' })).toBeInTheDocument()
+    expect(screen.getByText(/Part 1: Shaky → Mastered!/)).toBeInTheDocument()
+    expect(screen.getByText(/Part 3: Shaky → Mastered!/)).toBeInTheDocument()
+
+    await waitFor(async () => {
+      const saved = await db.songProgress.get('twinkle' as SongId)
+      expect(saved?.polishRound).toBeUndefined()
+      expect(saved?.masteryPlan?.isMaintenance).toBe(true)
+      const allAttempts = await db.songAttempts.orderBy('startedAt').toArray()
+      expect(allAttempts.at(-1)?.measures).toBeUndefined()
+    })
+
+    // Listen first exits cleanly to full-song fallback without cropping staff or entering loop mode
+    fireEvent.click(screen.getByRole('button', { name: '👂 Listen first' }))
+    expect(mockPlayMelody).toHaveBeenCalledTimes(1)
+    expect(mockPlayMelody.mock.calls[0][0]).toHaveLength(42)
+    expect(container.querySelectorAll('.practice-staff [data-playable]')).toHaveLength(42)
+
+    fireEvent.click(screen.getByRole('button', { name: '⏹ Stop the music' }))
+    expect(screen.getByRole('radio', { name: /Learn step by step/ })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByText('Stage 3 of 3: Full song')).toBeInTheDocument()
+    expect(container.querySelectorAll('.practice-staff [data-playable]')).toHaveLength(42)
+    expect(container.querySelector('.practice-reps')).toBeNull()
+  })
+
+  it('celebrates Song Mastered with maintenance plan, clears polishRound, and exits cleanly via Play again', async () => {
+    const twinkle = BUILTIN_SONGS.find((s) => s.id === 'twinkle')!
+    const plan = buildSongPlan(twinkle)
+    const sharpFSharp = (n: ReturnType<typeof playableNotes>[number]) =>
+      n.index === 4 || n.index === 5 ? { verdict: 'out-of-tune' as const, cents: 25 } : {}
+    await db.songAttempts.bulkAdd([
+      makeTwinkleAttempt(1000, sharpFSharp),
+      makeTwinkleAttempt(2000, sharpFSharp),
+    ])
+    await saveSongProgress({
+      songId: twinkle.id,
+      structureKey: plan.structureKey,
+      stageIndex: 2,
+      sectionIndex: 0,
+      repsDone: 0,
+      completed: true,
+      polishRound: makeTwinklePolishRound([4]),
+      updatedAt: 2000,
+    })
+
+    const { container } = await openTwinkle()
+    fireEvent.click(await screen.findByRole('radio', { name: /Mastery plan/ }))
+    await startPlaying()
+    play(...TWINKLE_P1)
+    play(...TWINKLE_P1)
+    play(...TWINKLE_P1)
+    expect(await screen.findByRole('heading', { name: 'You nailed Part 1!' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '🎵 Play full song' }))
+    await startPlaying()
+    play(...TWINKLE_FULL)
+
+    expect(await screen.findByRole('heading', { name: '🏆 Song Mastered!' })).toBeInTheDocument()
+    expect(screen.getByText(/Part 1: Shaky → Mastered!/)).toBeInTheDocument()
+
+    await waitFor(async () => {
+      const saved = await db.songProgress.get('twinkle' as SongId)
+      expect(saved?.polishRound).toBeUndefined()
+      expect(saved?.masteryPlan?.isMaintenance).toBe(true)
+    })
+
+    // Play again launches the full song in wait mode (not loop or a drill step)
+    fireEvent.click(screen.getByRole('button', { name: '🎻 Play again' }))
+    expect(await screen.findByText("I'm listening! 👂")).toBeInTheDocument()
+    expect(container.querySelectorAll('.practice-staff [data-playable]')).toHaveLength(42)
+    expect(container.querySelector('.practice-reps')).toBeNull()
+    play('E')
+    expect(paintOf(container, 0)).toBe('current')
+    play('A', 'A', 'E', 'E')
+    fireEvent.click(screen.getByRole('button', { name: '⏹ Stop' }))
+    await waitFor(async () => {
+      const attempts = await db.songAttempts.orderBy('startedAt').toArray()
+      expect(attempts.at(-1)?.mode).toBe('wait')
+    })
+  })
+
+  it('auto-refreshes untouched Mastery plan on external practice and shows Update plan banner when mid-plan', async () => {
+    const twinkle = BUILTIN_SONGS.find((s) => s.id === 'twinkle')!
+    const plan = buildSongPlan(twinkle)
+    const badPart1 = (n: ReturnType<typeof playableNotes>[number]) =>
+      n.index === 4 ? { played: midi(n.midi + 1), verdict: 'wrong-note' as const, wrongTries: [midi(n.midi + 1)] } : {}
+    const attempts = [makeTwinkleAttempt(1000, badPart1), makeTwinkleAttempt(2000, badPart1)]
+    await db.songAttempts.bulkAdd(attempts)
+    const initialAnalysis = analyzeSongHistory(twinkle, plan, attempts)
+    const untouchedPlan: MasteryPlan = buildMasteryPlan(twinkle, plan, initialAnalysis, {
+      now: 2000,
+      sourceMode: 'wait',
+    })!
+    await saveSongProgress({
+      songId: twinkle.id,
+      structureKey: plan.structureKey,
+      stageIndex: 2,
+      sectionIndex: 0,
+      repsDone: 0,
+      completed: true,
+      masteryPlan: untouchedPlan,
+      updatedAt: 2000,
+    })
+
+    await openTwinkle()
+    fireEvent.click(await screen.findByRole('radio', { name: /Mastery plan/ }))
+    expect(screen.queryByText('New practice data ready')).toBeNull()
+
+    // Switch to Play full song and record an external attempt covering Part 1 (>= 80% section coverage)
+    fireEvent.click(screen.getByRole('radio', { name: /Play full song/ }))
+    await startPlaying()
+    play(...TWINKLE_P1)
+    fireEvent.click(screen.getByRole('button', { name: '⏹ Stop' }))
+    await waitFor(async () => expect(await db.songAttempts.count()).toBe(3))
+    const externalAttempt1 = (await db.songAttempts.orderBy('startedAt').toArray()).at(-1)!
+
+    // Returning to Mastery plan while untouched auto-refreshes basedOnLatestAttemptAt
+    fireEvent.click(screen.getByRole('radio', { name: /Mastery plan/ }))
+    await waitFor(async () => {
+      const saved = await db.songProgress.get('twinkle' as SongId)
+      expect(saved?.masteryPlan?.basedOnLatestAttemptAt).toBe(externalAttempt1.startedAt)
+    })
+    expect(screen.queryByText('New practice data ready')).toBeNull()
+
+    // Complete 1 rep inside Mastery plan so it has progress
+    await startPlaying()
+    play(...TWINKLE_P1)
+    expect(await screen.findByText('Nice! 1 of 3 — play it again!')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '⏹ Stop' }))
+    expect(await screen.findByRole('heading', { name: /Nice work on Part 1! \(1 of 3\)/ })).toBeInTheDocument()
+
+    // Switch to Play full song and record another external attempt covering Part 1
+    fireEvent.click(screen.getByRole('radio', { name: /Play full song/ }))
+    await startPlaying()
+    play(...TWINKLE_P1)
+    fireEvent.click(screen.getByRole('button', { name: '⏹ Stop' }))
+    await waitFor(async () => expect(await db.songAttempts.count()).toBe(5))
+    const externalAttempt2 = (await db.songAttempts.orderBy('startedAt').toArray()).at(-1)!
+
+    // Returning mid-plan preserves 1/3 progress and displays the Update plan banner
+    fireEvent.click(screen.getByRole('radio', { name: /Mastery plan/ }))
+    const stepsList = await screen.findByRole('list', { name: 'Mastery steps' })
+    expect(within(stepsList).getByRole('button', { name: /^Part 1\b/ })).toHaveTextContent('1/3')
+    expect(await screen.findByText('New practice data ready')).toBeInTheDocument()
+
+    // Clicking Update plan regenerates the plan from the newest history
+    fireEvent.click(screen.getByRole('button', { name: '🔄 Update plan' }))
+    await waitFor(async () => {
+      const saved = await db.songProgress.get('twinkle' as SongId)
+      expect(saved?.masteryPlan?.basedOnLatestAttemptAt).toBe(externalAttempt2.startedAt)
+      expect(saved?.masteryPlan?.steps[0]?.repsDone).toBe(0)
+    })
+    expect(screen.queryByText('New practice data ready')).toBeNull()
+  })
+
+  it('falls back to Learn step by step when inspector target step is locked and keeps progress on completed-step replay', async () => {
+    const twinkle = BUILTIN_SONGS.find((s) => s.id === 'twinkle')!
+    const plan = buildSongPlan(twinkle)
+    const badP1AndShakyP2 = (n: ReturnType<typeof playableNotes>[number]) => {
+      if (n.index === 2 || n.index === 4) {
+        return { played: midi(n.midi + 1), verdict: 'wrong-note' as const, wrongTries: [midi(n.midi + 1)] }
+      }
+      if (n.index === 8) {
+        return { verdict: 'correct' as const, wrongTries: [midi(n.midi + 1)] }
+      }
+      return {}
+    }
+    const attempts = [
+      makeTwinkleAttempt(1000, badP1AndShakyP2),
+      makeTwinkleAttempt(2000, badP1AndShakyP2),
+      makeTwinkleAttempt(2100, undefined, [2, 3]),
+      makeTwinkleAttempt(2200, undefined, [2, 3]),
+    ]
+    await db.songAttempts.bulkAdd(attempts)
+    const analysis = analyzeSongHistory(twinkle, plan, attempts)
+    const masteryPlan = buildMasteryPlan(twinkle, plan, analysis, {
+      now: 2000,
+      sourceMode: 'wait',
+    })!
+    await saveSongProgress({
+      songId: twinkle.id,
+      structureKey: plan.structureKey,
+      stageIndex: 2,
+      sectionIndex: 0,
+      repsDone: 0,
+      completed: true,
+      masteryPlan,
+      updatedAt: 2000,
+    })
+
+    await openTwinkle()
+    fireEvent.click(await screen.findByRole('radio', { name: /Mastery plan/ }))
+
+    // Part 2's only Mastery step is the locked Longer Part 1 stitch -> falls back to guided Stage 0 Part 2
+    const healthMap = screen.getByRole('list', { name: 'Section health map' })
+    fireEvent.click(within(healthMap).getByRole('button', { name: /Part 2/ }))
+    fireEvent.click(within(screen.getByLabelText('Part 2 details')).getByRole('button', { name: 'Practice Part 2' }))
+    expect(screen.getByRole('radio', { name: /Learn step by step/ })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByText('Stage 1 of 3: Short sections')).toBeInTheDocument()
+    expect((await db.songProgress.get('twinkle' as SongId))?.masteryPlan).toBeDefined()
+
+    // Now test completed-step replay: mark Part 1 isolate done and currentStepIndex on stitch (1)
+    cleanup()
+    const replayedPlan: MasteryPlan = {
+      ...masteryPlan,
+      steps: masteryPlan.steps.map((s, i) =>
+        i === 0 ? { ...s, repsDone: s.repsRequired, completed: true } : s,
+      ),
+      currentStepIndex: 1,
+    }
+    await saveSongProgress({
+      songId: twinkle.id,
+      structureKey: plan.structureKey,
+      stageIndex: 2,
+      sectionIndex: 0,
+      repsDone: 0,
+      completed: true,
+      masteryPlan: replayedPlan,
+      updatedAt: 2100,
+    })
+
+    await openTwinkle()
+    fireEvent.click(await screen.findByRole('radio', { name: /Mastery plan/ }))
+    const stepsList = screen.getByRole('list', { name: 'Mastery steps' })
+    fireEvent.click(within(stepsList).getByRole('button', { name: /^Part 1\b/ }))
+    await startPlaying()
+    play(...TWINKLE_P1)
+    expect(await screen.findByText('Nice! 1 of 3 — play it again!')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '⏹ Stop' }))
+    expect(await screen.findByLabelText('Mastery replay paused')).toBeInTheDocument()
+
+    // Verify replay did not regress step completion or currentStepIndex
+    await waitFor(async () => {
+      const saved = await db.songProgress.get('twinkle' as SongId)
+      expect(saved?.masteryPlan?.steps[0]?.completed).toBe(true)
+      expect(saved?.masteryPlan?.steps[0]?.repsDone).toBe(saved?.masteryPlan?.steps[0]?.repsRequired)
+      expect(saved?.masteryPlan?.currentStepIndex).toBe(1)
+    })
+  })
+
+  it('does not show stale banner after a partial stop during a Mastery full-song check-in', async () => {
+    const twinkle = BUILTIN_SONGS.find((s) => s.id === 'twinkle')!
+    const plan = buildSongPlan(twinkle)
+    const sharpFSharp = (n: ReturnType<typeof playableNotes>[number]) =>
+      n.index === 4 || n.index === 5 ? { verdict: 'out-of-tune' as const, cents: 25 } : {}
+    const attempts = [
+      makeTwinkleAttempt(1000, sharpFSharp),
+      makeTwinkleAttempt(2000, sharpFSharp),
+    ]
+    await db.songAttempts.bulkAdd(attempts)
+    const analysis = analyzeSongHistory(twinkle, plan, attempts)
+    const basePlan = buildMasteryPlan(twinkle, plan, analysis, {
+      now: 2000,
+      sourceMode: 'wait',
+    })!
+    const readyPlan: MasteryPlan = {
+      ...basePlan,
+      steps: basePlan.steps.map((s) =>
+        s.kind === 'full-song' ? s : { ...s, repsDone: s.repsRequired, completed: true },
+      ),
+      currentStepIndex: basePlan.steps.findIndex((s) => s.kind === 'full-song'),
+    }
+    await saveSongProgress({
+      songId: twinkle.id,
+      structureKey: plan.structureKey,
+      stageIndex: 2,
+      sectionIndex: 0,
+      repsDone: 0,
+      completed: true,
+      masteryPlan: readyPlan,
+      updatedAt: 2000,
+    })
+
+    const { container } = await openTwinkle()
+    fireEvent.click(await screen.findByRole('radio', { name: /Mastery plan/ }))
+    await startPlaying()
+    // Stop partway through full-song after covering 100% of Part 1 (>= 80% threshold)
+    play(...TWINKLE_P1)
+    fireEvent.click(screen.getByRole('button', { name: '⏹ Stop' }))
+
+    expect(await screen.findByText(/That was part of the song/)).toBeInTheDocument()
+    await waitFor(async () => {
+      expect(await db.songAttempts.count()).toBe(3)
+      const latest = (await db.songAttempts.orderBy('startedAt').toArray()).at(-1)!
+      const saved = await db.songProgress.get('twinkle' as SongId)
+      expect(saved?.masteryPlan?.basedOnLatestAttemptAt).toBe(latest.startedAt)
+    })
+    // Confirm useLiveQuery propagated the partial attempt into masteryAnalysis via the inspector
+    const healthMap = screen.getByRole('list', { name: 'Section health map' })
+    fireEvent.click(within(healthMap).getByRole('button', { name: /Part 1/ }))
+    expect(await within(screen.getByLabelText('Part 1 details')).findByText(/Drills: 100% \(1 run\)/)).toBeInTheDocument()
+    expect(screen.queryByText('New practice data ready')).toBeNull()
+    expect(container.querySelectorAll('.practice-staff [data-playable]')).toHaveLength(42)
   })
 })

@@ -4,6 +4,7 @@ import type { Midi } from '../music/pitch'
 import type { NoteResult, PracticeMode } from '../music/results'
 import type { SkillId } from '../music/skills'
 import type { Song, SongId } from '../music/song'
+import type { MasteryPlan } from '../music/masteryAnalysis'
 import type { PolishRound } from '../music/songAnalysis'
 
 export interface Profile {
@@ -81,6 +82,8 @@ export interface SongProgress {
   updatedAt: number
   /** Active or recently completed Suzuki-style polish round derived from a full-song run. */
   polishRound?: PolishRound
+  /** Active or recently completed historical-analysis Mastery Plan. */
+  masteryPlan?: MasteryPlan
 }
 
 export class ViolinDb extends Dexie {

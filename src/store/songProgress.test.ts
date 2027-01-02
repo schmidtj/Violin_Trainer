@@ -1,4 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest'
+import {
+  analyzeSongHistory,
+  buildMasteryPlan,
+  type MasteryPlan,
+} from '../music/masteryAnalysis'
 import { midi } from '../music/pitch'
 import type { NoteResult } from '../music/results'
 import { buildSongPlan } from '../music/sections'
@@ -328,5 +333,246 @@ describe('songProgress', () => {
       repsDone: 0,
       completed: false,
     })
+  })
+
+  function makeMasteryPlan(): MasteryPlan {
+    const notes = playableNotes(twinkle)
+    const runResults: NoteResult[] = notes.map((n, i) =>
+      i < 4
+        ? {
+            index: n.index,
+            expected: n.midi,
+            played: midi(n.midi + 1),
+            cents: null,
+            verdict: 'wrong-note',
+            wrongTries: [midi(n.midi + 1)],
+          }
+        : {
+            index: n.index,
+            expected: n.midi,
+            played: n.midi,
+            cents: 0,
+            verdict: 'correct',
+            wrongTries: [],
+          },
+    )
+    const analysis = analyzeSongHistory(twinkle, plan, [
+      { startedAt: 100, mode: 'wait', results: runResults, accuracy: 0.8 },
+      { startedAt: 200, mode: 'play-through', results: runResults, accuracy: 0.8 },
+    ])
+    const masteryPlan = buildMasteryPlan(twinkle, plan, analysis, {
+      now: 300,
+      sourceMode: 'play-through',
+    })
+    expect(masteryPlan).not.toBeNull()
+    return masteryPlan!
+  }
+
+  it('persists and loads masteryPlan alongside polishRound, and resetSongProgress clears both', async () => {
+    const database = freshDb()
+    const polishRound = makeRoughPolishRound()
+    const masteryPlan = makeMasteryPlan()
+    const progress = {
+      songId: twinkle.id,
+      structureKey: plan.structureKey,
+      stageIndex: 1,
+      sectionIndex: 2,
+      repsDone: 1,
+      completed: false,
+      updatedAt: 50,
+      polishRound,
+      masteryPlan,
+    }
+    await saveSongProgress(progress, database)
+
+    const loaded = await loadSongProgress(twinkle.id, plan, database)
+    expect(loaded).toMatchObject({
+      songId: twinkle.id,
+      stageIndex: 1,
+      sectionIndex: 2,
+      repsDone: 1,
+      completed: false,
+      polishRound,
+      masteryPlan,
+    })
+
+    const reset = await resetSongProgress(twinkle.id, plan, 400, database)
+    expect(reset.polishRound).toBeUndefined()
+    expect(reset.masteryPlan).toBeUndefined()
+    expect('polishRound' in reset).toBe(false)
+    expect('masteryPlan' in reset).toBe(false)
+    expect(reset).toMatchObject({
+      stageIndex: 0,
+      sectionIndex: 0,
+      repsDone: 0,
+      completed: false,
+      updatedAt: 400,
+    })
+  })
+
+  it('drops malformed or out-of-bounds masteryPlan and clamps repsDone/currentStepIndex on normalize', () => {
+    const baseMastery = makeMasteryPlan()
+    const basePolish = makeRoughPolishRound()
+    const baseProgress = {
+      songId: twinkle.id,
+      structureKey: plan.structureKey,
+      stageIndex: 1,
+      sectionIndex: 1,
+      repsDone: 2,
+      completed: false,
+      updatedAt: 50,
+      polishRound: basePolish,
+    }
+
+    // Out-of-bounds stageIndex in a step -> drops masteryPlan while preserving ladder progress and polishRound
+    const badStage = normalizeSongProgress(
+      {
+        ...baseProgress,
+        masteryPlan: {
+          ...baseMastery,
+          steps: [{ ...baseMastery.steps[0], stageIndex: 99 }, ...baseMastery.steps.slice(1)],
+        },
+      },
+      twinkle.id,
+      plan,
+    )
+    expect(badStage.masteryPlan).toBeUndefined()
+    expect('masteryPlan' in badStage).toBe(false)
+    expect(badStage.polishRound).toEqual(basePolish)
+    expect(badStage).toMatchObject({ stageIndex: 1, sectionIndex: 1, repsDone: 2, completed: false })
+
+    // Out-of-bounds sectionIndex in a step -> drops masteryPlan while preserving ladder progress
+    const badSection = normalizeSongProgress(
+      {
+        ...baseProgress,
+        masteryPlan: {
+          ...baseMastery,
+          steps: [{ ...baseMastery.steps[0], sectionIndex: 99 }, ...baseMastery.steps.slice(1)],
+        },
+      },
+      twinkle.id,
+      plan,
+    )
+    expect(badSection.masteryPlan).toBeUndefined()
+    expect(badSection).toMatchObject({ stageIndex: 1, sectionIndex: 1, repsDone: 2, completed: false })
+
+    // Invalid step kind / diagnosis / empty steps / invalid sourceMode / bad repsRequired -> drops masteryPlan
+    const badKind = normalizeSongProgress(
+      {
+        ...baseProgress,
+        masteryPlan: {
+          ...baseMastery,
+          steps: [{ ...baseMastery.steps[0], kind: 'bogus' as unknown as 'isolate' }, ...baseMastery.steps.slice(1)],
+        },
+      },
+      twinkle.id,
+      plan,
+    )
+    expect(badKind.masteryPlan).toBeUndefined()
+
+    const badDiagnosis = normalizeSongProgress(
+      {
+        ...baseProgress,
+        masteryPlan: {
+          ...baseMastery,
+          steps: [
+            { ...baseMastery.steps[0], diagnosis: 'bogus' as unknown as 'wrong-notes' },
+            ...baseMastery.steps.slice(1),
+          ],
+        },
+      },
+      twinkle.id,
+      plan,
+    )
+    expect(badDiagnosis.masteryPlan).toBeUndefined()
+
+    const emptySteps = normalizeSongProgress(
+      { ...baseProgress, masteryPlan: { ...baseMastery, steps: [] } },
+      twinkle.id,
+      plan,
+    )
+    expect(emptySteps.masteryPlan).toBeUndefined()
+
+    const badMode = normalizeSongProgress(
+      { ...baseProgress, masteryPlan: { ...baseMastery, sourceMode: 'loop' as unknown as 'wait' } },
+      twinkle.id,
+      plan,
+    )
+    expect(badMode.masteryPlan).toBeUndefined()
+
+    const badRepsReq = normalizeSongProgress(
+      {
+        ...baseProgress,
+        masteryPlan: {
+          ...baseMastery,
+          steps: [{ ...baseMastery.steps[0], repsRequired: 0 }, ...baseMastery.steps.slice(1)],
+        },
+      },
+      twinkle.id,
+      plan,
+    )
+    expect(badRepsReq.masteryPlan).toBeUndefined()
+
+    const nonFiniteStepIdx = normalizeSongProgress(
+      {
+        ...baseProgress,
+        masteryPlan: { ...baseMastery, currentStepIndex: Number.NaN },
+      },
+      twinkle.id,
+      plan,
+    )
+    expect(nonFiniteStepIdx.masteryPlan).toBeUndefined()
+
+    // repsDone > repsRequired, negative repsDone, and currentStepIndex out of range -> clamped safely
+    const clamped = normalizeSongProgress(
+      {
+        ...baseProgress,
+        masteryPlan: {
+          ...baseMastery,
+          currentStepIndex: baseMastery.steps.length + 5,
+          steps: baseMastery.steps.map((s, idx) =>
+            idx === 0 ? { ...s, repsDone: s.repsRequired + 4 } : { ...s, repsDone: -2 },
+          ),
+        },
+      },
+      twinkle.id,
+      plan,
+    )
+    expect(clamped.masteryPlan).toBeDefined()
+    expect(clamped.masteryPlan!.currentStepIndex).toBe(baseMastery.steps.length - 1)
+    expect(clamped.masteryPlan!.steps[0].repsDone).toBe(baseMastery.steps[0].repsRequired)
+    expect(clamped.masteryPlan!.steps[1].repsDone).toBe(0)
+
+    // Changed structureKey -> resets ladder progress and drops masteryPlan
+    const changedSong = normalizeSongProgress(
+      {
+        ...baseProgress,
+        structureKey: 'different-structure',
+        masteryPlan: baseMastery,
+      },
+      twinkle.id,
+      plan,
+    )
+    expect(changedSong.masteryPlan).toBeUndefined()
+    expect(changedSong).toMatchObject({
+      structureKey: plan.structureKey,
+      stageIndex: 0,
+      sectionIndex: 0,
+      repsDone: 0,
+      completed: false,
+    })
+
+    // Single-stage plan -> drops masteryPlan
+    const singleStagePlan = { ...plan, stages: [plan.stages[0]] }
+    const singleStage = normalizeSongProgress(
+      {
+        ...baseProgress,
+        stageIndex: 0,
+        masteryPlan: baseMastery,
+      },
+      twinkle.id,
+      singleStagePlan,
+    )
+    expect(singleStage.masteryPlan).toBeUndefined()
   })
 })
