@@ -1,4 +1,11 @@
 import { useLiveQuery } from 'dexie-react-hooks'
+import type {
+  MasteryPlan,
+  MasteryStep,
+  MasteryStepKind,
+  MasteryTier,
+  SectionDiagnosis,
+} from '../music/masteryAnalysis'
 import type { SongPlan } from '../music/sections'
 import type { SongId } from '../music/song'
 import type { PolishRound, PolishStep, PolishStepKind } from '../music/songAnalysis'
@@ -23,24 +30,50 @@ export function initialSongProgress(songId: SongId, plan: SongPlan, now = 0): So
 }
 
 const POLISH_STEP_KINDS = new Set<PolishStepKind>(['isolate', 'stitch', 'full-song'])
+const MASTERY_STEP_KINDS = new Set<MasteryStepKind>([
+  'isolate',
+  'stitch',
+  'transition',
+  'tuning-focus',
+  'reinforce',
+  'full-song',
+])
+const SECTION_DIAGNOSES = new Set<SectionDiagnosis>([
+  'mastered',
+  'wrong-notes',
+  'transition',
+  'intonation',
+  'reinforce',
+])
+const MASTERY_TIERS = new Set<MasteryTier>(['mastered', 'growing', 'shaky', 'needs-work'])
+
+function isValidStepBounds(
+  stageIndex: number,
+  sectionIndex: number,
+  repsRequired: number,
+  repsDone: number,
+  plan: SongPlan,
+): boolean {
+  if (!Number.isInteger(stageIndex) || stageIndex < 0 || stageIndex >= plan.stages.length) {
+    return false
+  }
+  const stage = plan.stages[stageIndex]
+  if (!Number.isInteger(sectionIndex) || sectionIndex < 0 || sectionIndex >= stage.sections.length) {
+    return false
+  }
+  if (typeof repsRequired !== 'number' || !Number.isFinite(repsRequired) || repsRequired < 1) {
+    return false
+  }
+  if (typeof repsDone !== 'number' || !Number.isFinite(repsDone)) {
+    return false
+  }
+  return true
+}
 
 function isValidPolishStepShape(step: PolishStep, plan: SongPlan): boolean {
   if (!step || typeof step !== 'object') return false
   if (!POLISH_STEP_KINDS.has(step.kind)) return false
-  if (!Number.isInteger(step.stageIndex) || step.stageIndex < 0 || step.stageIndex >= plan.stages.length) {
-    return false
-  }
-  const stage = plan.stages[step.stageIndex]
-  if (!Number.isInteger(step.sectionIndex) || step.sectionIndex < 0 || step.sectionIndex >= stage.sections.length) {
-    return false
-  }
-  if (typeof step.repsRequired !== 'number' || !Number.isFinite(step.repsRequired) || step.repsRequired < 1) {
-    return false
-  }
-  if (typeof step.repsDone !== 'number' || !Number.isFinite(step.repsDone)) {
-    return false
-  }
-  return true
+  return isValidStepBounds(step.stageIndex, step.sectionIndex, step.repsRequired, step.repsDone, plan)
 }
 
 function normalizePolishRound(round: PolishRound | undefined, plan: SongPlan): PolishRound | undefined {
@@ -65,6 +98,82 @@ function normalizePolishRound(round: PolishRound | undefined, plan: SongPlan): P
   }
 }
 
+function isValidBaselineTiers(tiers: Record<number, MasteryTier>): boolean {
+  if (!tiers || typeof tiers !== 'object' || Array.isArray(tiers)) return false
+  for (const [key, tier] of Object.entries(tiers)) {
+    const idx = Number(key)
+    if (!Number.isInteger(idx) || idx < 0 || String(idx) !== key) return false
+    if (!MASTERY_TIERS.has(tier)) return false
+  }
+  return true
+}
+
+function isValidMasteryStepShape(step: MasteryStep, plan: SongPlan): boolean {
+  if (!step || typeof step !== 'object') return false
+  if (!MASTERY_STEP_KINDS.has(step.kind)) return false
+  if (!SECTION_DIAGNOSES.has(step.diagnosis)) return false
+  if (!isValidStepBounds(step.stageIndex, step.sectionIndex, step.repsRequired, step.repsDone, plan)) {
+    return false
+  }
+  const stage0Sections = plan.stages[0]?.sections.length ?? 0
+  if (
+    !Array.isArray(step.targetSectionIndices) ||
+    step.targetSectionIndices.some((idx) => !Number.isInteger(idx) || idx < 0 || idx >= stage0Sections)
+  ) {
+    return false
+  }
+  if (step.groupId !== undefined && (!Number.isInteger(step.groupId) || step.groupId < 0)) {
+    return false
+  }
+  if (step.suggestSlow !== undefined && typeof step.suggestSlow !== 'boolean') return false
+  if (step.tuningCue !== undefined && typeof step.tuningCue !== 'string') return false
+  if (typeof step.completed !== 'boolean' || typeof step.reason !== 'string') return false
+  return true
+}
+
+function normalizeMasteryPlan(
+  masteryPlan: MasteryPlan | undefined,
+  plan: SongPlan,
+): MasteryPlan | undefined {
+  if (!masteryPlan || typeof masteryPlan !== 'object') return undefined
+  if (plan.stages.length <= 1) return undefined
+  if (!Array.isArray(masteryPlan.steps) || masteryPlan.steps.length === 0) return undefined
+  if (masteryPlan.sourceMode !== 'wait' && masteryPlan.sourceMode !== 'play-through') return undefined
+  if (typeof masteryPlan.currentStepIndex !== 'number' || !Number.isFinite(masteryPlan.currentStepIndex)) {
+    return undefined
+  }
+  if (
+    typeof masteryPlan.generatedAt !== 'number' ||
+    !Number.isFinite(masteryPlan.generatedAt) ||
+    typeof masteryPlan.basedOnLatestAttemptAt !== 'number' ||
+    !Number.isFinite(masteryPlan.basedOnLatestAttemptAt) ||
+    typeof masteryPlan.updatedAt !== 'number' ||
+    !Number.isFinite(masteryPlan.updatedAt) ||
+    typeof masteryPlan.isMaintenance !== 'boolean' ||
+    typeof masteryPlan.completed !== 'boolean'
+  ) {
+    return undefined
+  }
+  if (!isValidBaselineTiers(masteryPlan.baselineTiers)) return undefined
+
+  const steps: MasteryStep[] = []
+  for (const step of masteryPlan.steps) {
+    if (!isValidMasteryStepShape(step, plan)) return undefined
+    const repsDone = Math.max(0, Math.min(Math.floor(step.repsDone), step.repsRequired))
+    steps.push({ ...step, repsDone })
+  }
+
+  const currentStepIndex = Math.max(
+    0,
+    Math.min(Math.floor(masteryPlan.currentStepIndex), steps.length - 1),
+  )
+  return {
+    ...masteryPlan,
+    steps,
+    currentStepIndex,
+  }
+}
+
 /** Ensures stored progress still matches the song's current note structure and stage bounds. */
 export function normalizeSongProgress(
   stored: SongProgress | undefined,
@@ -78,14 +187,16 @@ export function normalizeSongProgress(
   const stage = plan.stages[stageIndex]
   const sectionIndex = Math.max(0, Math.min(stored.sectionIndex, stage.sections.length - 1))
   const repsDone = Math.max(0, Math.min(stored.repsDone, stage.repsRequired))
-  const { polishRound: rawPolishRound, ...rest } = stored
+  const { polishRound: rawPolishRound, masteryPlan: rawMasteryPlan, ...rest } = stored
   const polishRound = normalizePolishRound(rawPolishRound, plan)
+  const masteryPlan = normalizeMasteryPlan(rawMasteryPlan, plan)
   return {
     ...rest,
     stageIndex,
     sectionIndex,
     repsDone,
     ...(polishRound !== undefined ? { polishRound } : {}),
+    ...(masteryPlan !== undefined ? { masteryPlan } : {}),
   }
 }
 
