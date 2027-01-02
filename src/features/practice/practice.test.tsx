@@ -1156,4 +1156,59 @@ describe('Mastery Plan integration', () => {
       expect(saved?.masteryPlan?.currentStepIndex).toBe(1)
     })
   })
+
+  it('does not show stale banner after a partial stop during a Mastery full-song check-in', async () => {
+    const twinkle = BUILTIN_SONGS.find((s) => s.id === 'twinkle')!
+    const plan = buildSongPlan(twinkle)
+    const sharpFSharp = (n: ReturnType<typeof playableNotes>[number]) =>
+      n.index === 4 || n.index === 5 ? { verdict: 'out-of-tune' as const, cents: 25 } : {}
+    const attempts = [
+      makeTwinkleAttempt(1000, sharpFSharp),
+      makeTwinkleAttempt(2000, sharpFSharp),
+    ]
+    await db.songAttempts.bulkAdd(attempts)
+    const analysis = analyzeSongHistory(twinkle, plan, attempts)
+    const basePlan = buildMasteryPlan(twinkle, plan, analysis, {
+      now: 2000,
+      sourceMode: 'wait',
+    })!
+    const readyPlan: MasteryPlan = {
+      ...basePlan,
+      steps: basePlan.steps.map((s) =>
+        s.kind === 'full-song' ? s : { ...s, repsDone: s.repsRequired, completed: true },
+      ),
+      currentStepIndex: basePlan.steps.findIndex((s) => s.kind === 'full-song'),
+    }
+    await saveSongProgress({
+      songId: twinkle.id,
+      structureKey: plan.structureKey,
+      stageIndex: 2,
+      sectionIndex: 0,
+      repsDone: 0,
+      completed: true,
+      masteryPlan: readyPlan,
+      updatedAt: 2000,
+    })
+
+    const { container } = await openTwinkle()
+    fireEvent.click(await screen.findByRole('radio', { name: /Mastery plan/ }))
+    await startPlaying()
+    // Stop partway through full-song after covering 100% of Part 1 (>= 80% threshold)
+    play(...TWINKLE_P1)
+    fireEvent.click(screen.getByRole('button', { name: '⏹ Stop' }))
+
+    expect(await screen.findByText(/That was part of the song/)).toBeInTheDocument()
+    await waitFor(async () => {
+      expect(await db.songAttempts.count()).toBe(3)
+      const latest = (await db.songAttempts.orderBy('startedAt').toArray()).at(-1)!
+      const saved = await db.songProgress.get('twinkle' as SongId)
+      expect(saved?.masteryPlan?.basedOnLatestAttemptAt).toBe(latest.startedAt)
+    })
+    // Confirm useLiveQuery propagated the partial attempt into masteryAnalysis via the inspector
+    const healthMap = screen.getByRole('list', { name: 'Section health map' })
+    fireEvent.click(within(healthMap).getByRole('button', { name: /Part 1/ }))
+    expect(await within(screen.getByLabelText('Part 1 details')).findByText(/Drills: 100% \(1 run\)/)).toBeInTheDocument()
+    expect(screen.queryByText('New practice data ready')).toBeNull()
+    expect(container.querySelectorAll('.practice-staff [data-playable]')).toHaveLength(42)
+  })
 })

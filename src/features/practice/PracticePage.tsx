@@ -224,8 +224,6 @@ function SongPractice({
   const showingSongResults = phase.name === 'results' && phase.card.kind === 'song'
   const showingPolishOffer =
     phase.name === 'results' && phase.card.kind === 'song' && phase.card.polishOffer !== undefined
-  const showingMasteryResults =
-    phase.name === 'results' && phase.card.kind === 'song' && phase.card.masteryResult !== undefined
   const effectivePolishRound =
     setup.mode === 'polish'
       ? showingSongResults
@@ -1146,7 +1144,7 @@ function SongPractice({
   }, [isPolishDrill, polishStep, isMasteryDrill, masteryStep, stage, section, isFrontier, plan.stages])
 
   const masteryCardPlan =
-    showingMasteryResults ? (storedMasteryPlan ?? effectiveMasteryPlan) : effectiveMasteryPlan
+    showingSongResults ? (storedMasteryPlan ?? effectiveMasteryPlan) : effectiveMasteryPlan
 
   return (
     <div className="practice">
@@ -1231,7 +1229,7 @@ function SongPractice({
           analysis={masteryAnalysis}
           masteryPlan={masteryCardPlan}
           plan={plan}
-          selectedStepIndex={showingMasteryResults ? -1 : setup.stepIndex}
+          selectedStepIndex={showingSongResults ? -1 : setup.stepIndex}
           hasNewerData={isMasteryPlanStale(masteryCardPlan, masteryAnalysis)}
           onSelectStep={(stepIndex) => {
             if (isMasteryStepUnlocked(masteryCardPlan, stepIndex)) {
