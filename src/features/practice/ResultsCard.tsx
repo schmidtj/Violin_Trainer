@@ -153,6 +153,8 @@ export function ResultsCard({
     )
   }
 
+  if (card.kind !== 'song') return null
+
   const { summary, partial, finishedLadder, polishOffer, polishedClean } = card
   return (
     <section

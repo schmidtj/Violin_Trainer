@@ -1,4 +1,10 @@
 import { summarizeAttempt, type AttemptSummary } from '../../music/feedback'
+import type {
+  MasteryLevelUp,
+  MasteryPlan,
+  MasteryStep,
+  MasteryStepKind,
+} from '../../music/masteryAnalysis'
 import type { NoteResult, PracticeMode } from '../../music/results'
 import { accuracy, followerReducer, initFollower, type FollowerEvent, type FollowerState } from '../../music/scoreFollower'
 import { SECTION_REPS, type SongPlan, type SongSection, type SongStage } from '../../music/sections'
@@ -14,6 +20,7 @@ import type { SongAttempt } from '../../store/db'
 export type Setup =
   | { mode: 'guided'; stageIndex: number; sectionIndex: number }
   | { mode: 'polish'; stepIndex: number }
+  | { mode: 'mastery'; stepIndex: number }
   | { mode: 'play-through' }
 
 export interface Practice {
@@ -21,10 +28,13 @@ export interface Practice {
   plan: SongPlan
   setup: Setup
   polishRound?: PolishRound
+  masteryPlan?: MasteryPlan
   follower: FollowerState
 }
 
-export type PracticeAction = FollowerEvent | { type: 'setup'; setup: Setup; polishRound?: PolishRound }
+export type PracticeAction =
+  | FollowerEvent
+  | { type: 'setup'; setup: Setup; polishRound?: PolishRound; masteryPlan?: MasteryPlan }
 
 export const LOOP_REPS = SECTION_REPS
 
@@ -39,22 +49,40 @@ export function activePolishStep(polishRound: PolishRound | undefined, setup: Se
   return polishRound.steps[setup.stepIndex]
 }
 
-export function activeStage(plan: SongPlan, setup: Setup, polishRound?: PolishRound): SongStage | undefined {
-  if (setup.mode === 'guided') return plan.stages[setup.stageIndex]
-  if (setup.mode === 'polish') {
-    const step = activePolishStep(polishRound, setup)
-    return step ? plan.stages[step.stageIndex] : undefined
-  }
+export function activeMasteryStep(masteryPlan: MasteryPlan | undefined, setup: Setup): MasteryStep | undefined {
+  if (setup.mode !== 'mastery' || !masteryPlan) return undefined
+  return masteryPlan.steps[setup.stepIndex]
+}
+
+function activeStepTarget(
+  setup: Setup,
+  polishRound?: PolishRound,
+  masteryPlan?: MasteryPlan,
+): { stageIndex: number; sectionIndex: number } | undefined {
+  if (setup.mode === 'guided') return setup
+  if (setup.mode === 'polish') return activePolishStep(polishRound, setup)
+  if (setup.mode === 'mastery') return activeMasteryStep(masteryPlan, setup)
   return undefined
 }
 
-export function activeSection(plan: SongPlan, setup: Setup, polishRound?: PolishRound): SongSection | undefined {
-  if (setup.mode === 'guided') return plan.stages[setup.stageIndex]?.sections[setup.sectionIndex]
-  if (setup.mode === 'polish') {
-    const step = activePolishStep(polishRound, setup)
-    return step ? plan.stages[step.stageIndex]?.sections[step.sectionIndex] : undefined
-  }
-  return undefined
+export function activeStage(
+  plan: SongPlan,
+  setup: Setup,
+  polishRound?: PolishRound,
+  masteryPlan?: MasteryPlan,
+): SongStage | undefined {
+  const target = activeStepTarget(setup, polishRound, masteryPlan)
+  return target ? plan.stages[target.stageIndex] : undefined
+}
+
+export function activeSection(
+  plan: SongPlan,
+  setup: Setup,
+  polishRound?: PolishRound,
+  masteryPlan?: MasteryPlan,
+): SongSection | undefined {
+  const target = activeStepTarget(setup, polishRound, masteryPlan)
+  return target ? plan.stages[target.stageIndex]?.sections[target.sectionIndex] : undefined
 }
 
 export function practiceNotes(
@@ -62,17 +90,27 @@ export function practiceNotes(
   plan: SongPlan,
   setup: Setup,
   polishRound?: PolishRound,
+  masteryPlan?: MasteryPlan,
 ): PlayableNote[] {
-  const section = activeSection(plan, setup, polishRound)
+  const section = activeSection(plan, setup, polishRound, masteryPlan)
   if (!section) return [...allNotes]
   return allNotes.slice(section.startIndex, section.endIndex + 1)
 }
 
-function followerModeFor(plan: SongPlan, setup: Setup, polishRound?: PolishRound): PracticeMode {
+function followerModeFor(
+  plan: SongPlan,
+  setup: Setup,
+  polishRound?: PolishRound,
+  masteryPlan?: MasteryPlan,
+): PracticeMode {
   if (setup.mode === 'play-through') return 'play-through'
   if (setup.mode === 'polish') {
     const step = activePolishStep(polishRound, setup)
     return step?.kind === 'full-song' ? (polishRound?.sourceMode ?? 'wait') : 'loop'
+  }
+  if (setup.mode === 'mastery') {
+    const step = activeMasteryStep(masteryPlan, setup)
+    return step?.kind === 'full-song' ? (masteryPlan?.sourceMode ?? 'wait') : 'loop'
   }
   const stage = activeStage(plan, setup)
   return stage && stage.sections.length > 1 ? 'loop' : 'wait'
@@ -84,14 +122,16 @@ export function initPractice(
   setup: Setup,
   centsTolerance: number,
   polishRound?: PolishRound,
+  masteryPlan?: MasteryPlan,
 ): Practice {
   return {
     allNotes,
     plan,
     setup,
     ...(polishRound ? { polishRound } : {}),
-    follower: initFollower(practiceNotes(allNotes, plan, setup, polishRound), {
-      mode: followerModeFor(plan, setup, polishRound),
+    ...(masteryPlan ? { masteryPlan } : {}),
+    follower: initFollower(practiceNotes(allNotes, plan, setup, polishRound, masteryPlan), {
+      mode: followerModeFor(plan, setup, polishRound, masteryPlan),
       centsTolerance,
     }),
   }
@@ -100,7 +140,15 @@ export function initPractice(
 export function practiceReducer(state: Practice, action: PracticeAction): Practice {
   if (action.type === 'setup') {
     const polishRound = 'polishRound' in action ? action.polishRound : state.polishRound
-    return initPractice(state.allNotes, state.plan, action.setup, state.follower.centsTolerance, polishRound)
+    const masteryPlan = 'masteryPlan' in action ? action.masteryPlan : state.masteryPlan
+    return initPractice(
+      state.allNotes,
+      state.plan,
+      action.setup,
+      state.follower.centsTolerance,
+      polishRound,
+      masteryPlan,
+    )
   }
   const follower = followerReducer(state.follower, action)
   return follower === state.follower ? state : { ...state, follower }
@@ -134,6 +182,15 @@ export type PolishOffer = {
   totalRoughCount: number
   previousRoughCount?: number
   spots: readonly PolishOfferSpot[]
+}
+
+export type MasteryCheckinResult = {
+  masteredCount: number
+  totalSections: number
+  allMastered: boolean
+  levelUps: readonly MasteryLevelUp[]
+  nextStepCount: number
+  hasRoughPolishSpots: boolean
 }
 
 export type ResultCard =
@@ -187,12 +244,33 @@ export type ResultCard =
       replaying?: boolean
     }
   | {
+      kind: 'mastery-step-done'
+      stepIndex: number
+      stepKind: Exclude<MasteryStepKind, 'full-song'>
+      stepLabel: string
+      nextStepIndex: number
+      nextStepLabel: string
+      nextStepKind: MasteryStepKind
+      repsRequired: number
+      stars: Stars
+    }
+  | {
+      kind: 'mastery-paused'
+      stepIndex: number
+      stepLabel: string
+      repsDone: number
+      repsRequired: number
+      replaying?: boolean
+    }
+  | {
       kind: 'song'
       summary: AttemptSummary
       partial: boolean
       finishedLadder?: boolean
       polishOffer?: PolishOffer
       polishedClean?: { previousRoughCount: number }
+      masteryResult?: MasteryCheckinResult
+      canOpenMastery?: boolean
     }
 
 export type MicTrouble = 'denied' | 'error'
@@ -263,17 +341,19 @@ export function attemptFrom(
   startedAt: number,
   endedAt: number,
 ): { attempt: SongAttempt; summary: AttemptSummary } | null {
-  const { follower, setup, plan, polishRound } = practice
+  const { follower, setup, plan, polishRound, masteryPlan } = practice
   const finished = follower.status === 'finished'
   const results = finished ? follower.results : follower.results.slice(0, follower.position)
   if (results.length === 0 || (!finished && results.length < MIN_JUDGED_NOTES)) return null
   const notes = follower.notes.slice(0, results.length)
-  const stage = activeStage(plan, setup, polishRound)
-  const section = activeSection(plan, setup, polishRound)
+  const stage = activeStage(plan, setup, polishRound, masteryPlan)
+  const section = activeSection(plan, setup, polishRound, masteryPlan)
   const polishStep = activePolishStep(polishRound, setup)
+  const masteryStep = activeMasteryStep(masteryPlan, setup)
   const isPartialSection =
     (setup.mode === 'guided' && stage !== undefined && stage.sections.length > 1) ||
-    (setup.mode === 'polish' && polishStep !== undefined && polishStep.kind !== 'full-song')
+    (setup.mode === 'polish' && polishStep !== undefined && polishStep.kind !== 'full-song') ||
+    (setup.mode === 'mastery' && masteryStep !== undefined && masteryStep.kind !== 'full-song')
   const measures: SongAttempt['measures'] = isPartialSection && section
     ? section.measureRange
     : finished
