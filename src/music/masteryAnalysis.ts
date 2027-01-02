@@ -14,6 +14,7 @@ export const MASTERY_TUNING_CENTS = 10
 export const MASTERY_TUNING_LATEST_CENTS = 8
 export const MASTERY_MAX_PRIORITY_SPOTS = 3
 export const MASTERY_TUNING_THRESHOLD = 0.9
+export const MASTERY_COACH_NOTE_MAX_LEN = 140
 
 export const MASTERY_ISOLATE_REPS = 3
 export const MASTERY_STITCH_REPS = 2
@@ -36,6 +37,27 @@ export interface AttemptRecord {
 export type MasteryTier = 'mastered' | 'growing' | 'shaky' | 'needs-work'
 export type SectionDiagnosis = 'mastered' | 'wrong-notes' | 'transition' | 'intonation' | 'reinforce'
 export type MasteryTrend = 'improving' | 'slipping' | 'steady' | 'new'
+export type ParentStrategyOverride = 'auto' | 'wrong-notes' | 'transition' | 'intonation' | 'reinforce'
+
+export const MASTERY_TIER_LABEL: Record<MasteryTier, string> = {
+  mastered: 'Mastered',
+  growing: 'Growing',
+  shaky: 'Shaky',
+  'needs-work': 'Needs work',
+}
+
+export interface ParentSectionPin {
+  sectionIndex: number
+  strategy: ParentStrategyOverride
+}
+
+export interface ParentFocus {
+  /** Up to MASTERY_MAX_PRIORITY_SPOTS (3) distinct Stage 0 section pins in parent priority order. */
+  pinnedSections: ParentSectionPin[]
+  /** Optional 1-line weekly teacher/coach reminder shown on MasteryJourneyCard (max 140 chars). */
+  coachNote?: string
+  updatedAt: number
+}
 
 export interface SectionTuningHabit {
   string: ViolinString
@@ -97,6 +119,7 @@ export interface MasteryStep {
   completed: boolean
   suggestSlow?: boolean
   tuningCue?: string
+  pinned?: boolean
   reason: string
 }
 
@@ -115,6 +138,12 @@ export interface MasteryPlan {
 export interface BuildMasteryPlanOptions {
   now: number
   sourceMode: 'wait' | 'play-through'
+  parentFocus?: ParentFocus
+}
+
+/** Returns true when `parentFocus` contains at least one pinned Stage 0 section. */
+export function hasActiveParentPins(parentFocus: ParentFocus | undefined): boolean {
+  return Boolean(parentFocus && parentFocus.pinnedSections.length > 0)
 }
 
 export type MasteryRepCheck = { passed: boolean; reason: 'ok' | 'wrong-note' | 'tuning' | 'smoothness' }
@@ -178,6 +207,14 @@ function alignAttempt(
     byIndex.set(r.index, r)
   }
   return { attempt, byIndex }
+}
+
+/**
+ * Returns true when `attempt` has at least one note result and every result aligns
+ * with `playableNotes(song)` by index and expected MIDI (custom-song edit safety).
+ */
+export function isAlignedAttempt(song: Song, attempt: AttemptRecord): boolean {
+  return alignAttempt(attempt, playableNotes(song)) !== null
 }
 
 function matchedForSection(
@@ -306,6 +343,7 @@ function detectTuningHabit(
     const avgCents = stat.weightedSum / stat.weightTotal
     if (Math.abs(avgCents) < MASTERY_TUNING_CENTS) continue
     if (Math.abs(stat.latestAvg) < MASTERY_TUNING_LATEST_CENTS) continue
+    if (Math.sign(stat.latestAvg) !== Math.sign(avgCents)) continue
 
     if (
       !best ||
@@ -408,7 +446,7 @@ function spotLabel(spot: Exclude<SpotId, 'open'>): string {
 
 function formatTuningCue(habit: SectionTuningHabit | null): string {
   if (!habit) {
-    return 'Listen slowly and center each fingered pitch before moving on'
+    return 'Listen carefully to pitch and ring every note cleanly'
   }
   const dir = habit.avgCents > 0 ? 'sharp' : 'flat'
   const fix = habit.avgCents > 0 ? 'roll back toward the scroll' : 'reach toward the bridge'
@@ -653,39 +691,51 @@ function formatPartList(sectionIndices: readonly number[]): string {
   return `Parts ${parts.slice(0, -1).join(', ')} & ${parts[parts.length - 1]}`
 }
 
-function makeIsolateStep(spot: SectionMastery, groupId?: number): MasteryStep {
+interface PlannedSpot {
+  section: SectionMastery
+  diagnosis: SectionDiagnosis
+  pinned: boolean
+  pinRank?: number
+}
+
+function makeIsolateStep(spot: PlannedSpot, groupId?: number): MasteryStep {
+  const sec = spot.section
   return {
     kind: 'isolate',
     stageIndex: 0,
-    sectionIndex: spot.sectionIndex,
+    sectionIndex: sec.sectionIndex,
     ...(groupId !== undefined ? { groupId } : {}),
-    targetSectionIndices: [spot.sectionIndex],
+    targetSectionIndices: [sec.sectionIndex],
     diagnosis: 'wrong-notes',
     repsRequired: MASTERY_ISOLATE_REPS,
     repsDone: 0,
     completed: false,
     suggestSlow: true,
-    reason: `${formatMeasureSpan(spot.troubleMeasures, spot.measureRange)} · slow clean reps`,
+    ...(spot.pinned ? { pinned: true } : {}),
+    reason: `${formatMeasureSpan(sec.troubleMeasures, sec.measureRange)} · slow clean reps`,
   }
 }
 
-function makeTuningFocusStep(spot: SectionMastery): MasteryStep {
+function makeTuningFocusStep(spot: PlannedSpot): MasteryStep {
+  const sec = spot.section
   return {
     kind: 'tuning-focus',
     stageIndex: 0,
-    sectionIndex: spot.sectionIndex,
-    targetSectionIndices: [spot.sectionIndex],
+    sectionIndex: sec.sectionIndex,
+    targetSectionIndices: [sec.sectionIndex],
     diagnosis: 'intonation',
     repsRequired: MASTERY_TUNING_REPS,
     repsDone: 0,
     completed: false,
     suggestSlow: true,
-    tuningCue: formatTuningCue(spot.tuningHabit),
-    reason: `${formatMeasureSpan(spot.troubleMeasures, spot.measureRange)} · center pitch`,
+    tuningCue: formatTuningCue(sec.tuningHabit),
+    ...(spot.pinned ? { pinned: true } : {}),
+    reason: `${formatMeasureSpan(sec.troubleMeasures, sec.measureRange)} · center pitch`,
   }
 }
 
 interface EmittedUnit {
+  minPinRank: number
   maxPriority: number
   minSection: number
   steps: MasteryStep[]
@@ -693,38 +743,41 @@ interface EmittedUnit {
 
 function buildMultiStageUnits(
   plan: SongPlan,
-  selected: readonly SectionMastery[],
+  selected: readonly PlannedSpot[],
 ): EmittedUnit[] {
   const stage0 = plan.stages[0]
   const stage1 = plan.stages[1]
   const units: EmittedUnit[] = []
-  const phraseGroups = new Map<number, SectionMastery[]>()
+  const phraseGroups = new Map<number, PlannedSpot[]>()
 
   for (const spot of selected) {
     if (spot.diagnosis === 'intonation') {
       units.push({
-        maxPriority: spot.priorityScore,
-        minSection: spot.sectionIndex,
+        minPinRank: spot.pinRank ?? Infinity,
+        maxPriority: spot.section.priorityScore,
+        minSection: spot.section.sectionIndex,
         steps: [makeTuningFocusStep(spot)],
       })
       continue
     }
 
-    const sec = stage0.sections[spot.sectionIndex]
+    const sec = stage0.sections[spot.section.sectionIndex]
     const parentIndex = sec
       ? stage1.sections.findIndex((s) => sec.startIndex >= s.startIndex && sec.endIndex <= s.endIndex)
       : -1
-    const groupKey = parentIndex >= 0 ? parentIndex : spot.sectionIndex
+    const groupKey = parentIndex >= 0 ? parentIndex : spot.section.sectionIndex
     const list = phraseGroups.get(groupKey) ?? []
     list.push(spot)
     phraseGroups.set(groupKey, list)
   }
 
   for (const [parentIndex, group] of phraseGroups) {
-    const inSongOrder = [...group].sort((a, b) => a.sectionIndex - b.sectionIndex)
-    const targetSectionIndices = inSongOrder.map((s) => s.sectionIndex)
+    const inSongOrder = [...group].sort((a, b) => a.section.sectionIndex - b.section.sectionIndex)
+    const targetSectionIndices = inSongOrder.map((s) => s.section.sectionIndex)
     const wrongSpots = inSongOrder.filter((s) => s.diagnosis === 'wrong-notes')
     const hasTransition = inSongOrder.some((s) => s.diagnosis === 'transition')
+    const groupPinned = inSongOrder.some((s) => s.pinned)
+    const minPinRank = Math.min(...inSongOrder.map((g) => g.pinRank ?? Infinity))
     const steps: MasteryStep[] = []
 
     if (wrongSpots.length > 0) {
@@ -742,6 +795,7 @@ function buildMultiStageUnits(
           repsRequired: MASTERY_TRANSITION_REPS,
           repsDone: 0,
           completed: false,
+          ...(groupPinned ? { pinned: true } : {}),
           reason: `Connect ${formatPartList(targetSectionIndices)} smoothly in phrase flow`,
         })
       } else {
@@ -755,6 +809,7 @@ function buildMultiStageUnits(
           repsRequired: MASTERY_STITCH_REPS,
           repsDone: 0,
           completed: false,
+          ...(groupPinned ? { pinned: true } : {}),
           reason:
             targetSectionIndices.length === 1
               ? `Put ${formatPartList(targetSectionIndices)} back in context`
@@ -772,6 +827,7 @@ function buildMultiStageUnits(
         repsRequired: MASTERY_TRANSITION_REPS,
         repsDone: 0,
         completed: false,
+        ...(groupPinned ? { pinned: true } : {}),
         reason: `Bridge ${formatPartList(targetSectionIndices)} cleanly in phrase flow`,
       })
     } else {
@@ -785,21 +841,26 @@ function buildMultiStageUnits(
         repsRequired: MASTERY_REINFORCE_REPS,
         repsDone: 0,
         completed: false,
+        ...(groupPinned ? { pinned: true } : {}),
         reason: `Lock in ${formatPartList(targetSectionIndices)} in context`,
       })
     }
 
     units.push({
-      maxPriority: Math.max(...group.map((g) => g.priorityScore)),
-      minSection: inSongOrder[0].sectionIndex,
+      minPinRank,
+      maxPriority: Math.max(...group.map((g) => g.section.priorityScore)),
+      minSection: inSongOrder[0].section.sectionIndex,
       steps,
     })
   }
 
-  return units.sort((a, b) => b.maxPriority - a.maxPriority || a.minSection - b.minSection)
+  return units.sort((a, b) => {
+    if (a.minPinRank !== b.minPinRank) return a.minPinRank - b.minPinRank
+    return b.maxPriority - a.maxPriority || a.minSection - b.minSection
+  })
 }
 
-function buildTwoStageSteps(selected: readonly SectionMastery[]): MasteryStep[] {
+function buildTwoStageSteps(selected: readonly PlannedSpot[]): MasteryStep[] {
   const steps: MasteryStep[] = []
   for (const spot of selected) {
     if (spot.diagnosis === 'intonation') {
@@ -810,22 +871,67 @@ function buildTwoStageSteps(selected: readonly SectionMastery[]): MasteryStep[] 
       steps.push({
         kind: 'reinforce',
         stageIndex: 0,
-        sectionIndex: spot.sectionIndex,
-        targetSectionIndices: [spot.sectionIndex],
+        sectionIndex: spot.section.sectionIndex,
+        targetSectionIndices: [spot.section.sectionIndex],
         diagnosis: 'reinforce',
         repsRequired: MASTERY_REINFORCE_REPS,
         repsDone: 0,
         completed: false,
-        reason: `Lock in ${spot.label} with steady reps`,
+        ...(spot.pinned ? { pinned: true } : {}),
+        reason: `Lock in ${spot.section.label} with steady reps`,
       })
     }
   }
   return steps
 }
 
+function resolvePinnedDiagnosis(
+  sec: SectionMastery,
+  strategy: ParentStrategyOverride,
+  stageCount: number,
+): SectionDiagnosis {
+  const resolved: SectionDiagnosis =
+    strategy !== 'auto'
+      ? strategy
+      : sec.fullSongRuns === 0
+        ? 'wrong-notes'
+        : sec.diagnosis === 'mastered'
+          ? 'reinforce'
+          : sec.diagnosis
+  if (stageCount < 3 && resolved === 'transition') {
+    return 'wrong-notes'
+  }
+  return resolved
+}
+
+function collectPinnedSpots(
+  analysis: SongMasteryAnalysis,
+  parentFocus: ParentFocus | undefined,
+  stageCount: number,
+): PlannedSpot[] {
+  if (!parentFocus || parentFocus.pinnedSections.length === 0) return []
+  const byIndex = new Map(analysis.sections.map((s) => [s.sectionIndex, s]))
+  const seen = new Set<number>()
+  const spots: PlannedSpot[] = []
+  for (const pin of parentFocus.pinnedSections) {
+    if (!Number.isInteger(pin.sectionIndex) || seen.has(pin.sectionIndex)) continue
+    const sec = byIndex.get(pin.sectionIndex)
+    if (!sec) continue
+    seen.add(pin.sectionIndex)
+    spots.push({
+      section: sec,
+      diagnosis: resolvePinnedDiagnosis(sec, pin.strategy, stageCount),
+      pinned: true,
+      pinRank: spots.length,
+    })
+    if (spots.length >= MASTERY_MAX_PRIORITY_SPOTS) break
+  }
+  return spots
+}
+
 /**
- * Generates a diagnostic Suzuki MasteryPlan from live `SongMasteryAnalysis`.
- * Returns `null` if the song has <= 1 stage or Mastery is not yet unlocked.
+ * Generates a diagnostic Suzuki MasteryPlan from live `SongMasteryAnalysis` and optional `parentFocus`.
+ * Returns `null` if the song has <= 1 stage, or if Mastery is locked without valid parent pins.
  */
 export function buildMasteryPlan(
   _song: Song,
@@ -833,14 +939,19 @@ export function buildMasteryPlan(
   analysis: SongMasteryAnalysis,
   opts: BuildMasteryPlanOptions,
 ): MasteryPlan | null {
-  if (plan.stages.length <= 1 || !analysis.unlocked) return null
+  if (plan.stages.length <= 1) return null
+
+  const pinnedSpots = collectPinnedSpots(analysis, opts.parentFocus, plan.stages.length)
+  if (!analysis.unlocked && pinnedSpots.length === 0) return null
 
   const baselineTiers: Record<number, MasteryTier> = {}
   for (const sec of analysis.sections) {
-    baselineTiers[sec.sectionIndex] = sec.tier
+    if (sec.fullSongRuns > 0) {
+      baselineTiers[sec.sectionIndex] = sec.tier
+    }
   }
 
-  if (analysis.allMastered) {
+  if (pinnedSpots.length === 0 && analysis.allMastered) {
     return {
       generatedAt: opts.now,
       basedOnLatestAttemptAt: analysis.latestAttemptAt,
@@ -866,10 +977,22 @@ export function buildMasteryPlan(
     }
   }
 
-  const selected = analysis.sections
-    .filter((s) => s.tier !== 'mastered')
-    .sort((a, b) => b.priorityScore - a.priorityScore || a.sectionIndex - b.sectionIndex)
-    .slice(0, MASTERY_MAX_PRIORITY_SPOTS)
+  const pinnedIndices = new Set(pinnedSpots.map((p) => p.section.sectionIndex))
+  const remainingSlots = Math.max(0, MASTERY_MAX_PRIORITY_SPOTS - pinnedSpots.length)
+  const autoFilledSpots: PlannedSpot[] =
+    analysis.unlocked && remainingSlots > 0
+      ? analysis.sections
+          .filter((s) => s.tier !== 'mastered' && !pinnedIndices.has(s.sectionIndex))
+          .sort((a, b) => b.priorityScore - a.priorityScore || a.sectionIndex - b.sectionIndex)
+          .slice(0, remainingSlots)
+          .map((section) => ({
+            section,
+            diagnosis: section.diagnosis,
+            pinned: false,
+          }))
+      : []
+
+  const selected = [...pinnedSpots, ...autoFilledSpots]
 
   const drillSteps =
     plan.stages.length >= 3
@@ -882,7 +1005,7 @@ export function buildMasteryPlan(
       kind: 'full-song',
       stageIndex: plan.stages.length - 1,
       sectionIndex: 0,
-      targetSectionIndices: selected.map((s) => s.sectionIndex).sort((a, b) => a - b),
+      targetSectionIndices: selected.map((s) => s.section.sectionIndex).sort((a, b) => a - b),
       diagnosis: 'reinforce',
       repsRequired: MASTERY_FULL_SONG_REPS,
       repsDone: 0,
@@ -901,6 +1024,51 @@ export function buildMasteryPlan(
     currentStepIndex: 0,
     completed: false,
     updatedAt: opts.now,
+  }
+}
+
+/**
+ * Automatically unpins any section in `parentFocus` that has reached `mastered`
+ * once Mastery analysis is unlocked, preserving a non-empty `coachNote` if present.
+ */
+export function pruneMasteredParentFocus(
+  parentFocus: ParentFocus | undefined,
+  analysis: SongMasteryAnalysis,
+  now: number,
+): { parentFocus: ParentFocus | undefined; unpinnedSections: number[] } {
+  if (!parentFocus || !analysis.unlocked || parentFocus.pinnedSections.length === 0) {
+    return { parentFocus, unpinnedSections: [] }
+  }
+
+  const byIndex = new Map(analysis.sections.map((s) => [s.sectionIndex, s]))
+  const remainingPins: ParentSectionPin[] = []
+  const unpinnedSections: number[] = []
+
+  for (const pin of parentFocus.pinnedSections) {
+    const sec = byIndex.get(pin.sectionIndex)
+    if (sec?.tier === 'mastered') {
+      unpinnedSections.push(pin.sectionIndex)
+    } else {
+      remainingPins.push(pin)
+    }
+  }
+
+  if (unpinnedSections.length === 0) {
+    return { parentFocus, unpinnedSections: [] }
+  }
+
+  const coachNote = parentFocus.coachNote?.trim()
+  if (remainingPins.length === 0 && !coachNote) {
+    return { parentFocus: undefined, unpinnedSections }
+  }
+
+  return {
+    parentFocus: {
+      pinnedSections: remainingPins,
+      ...(coachNote ? { coachNote } : {}),
+      updatedAt: now,
+    },
+    unpinnedSections,
   }
 }
 

@@ -5,6 +5,7 @@ import type { NoteResult } from './results'
 import { buildSongPlan } from './sections'
 import { parseMeasures, playableNotes, type Song, type SongId } from './song'
 import {
+  MASTERY_COACH_NOTE_MAX_LEN,
   MASTERY_DRILL_WINDOW,
   MASTERY_FULL_RUN_WINDOW,
   MASTERY_FULL_SONG_REPS,
@@ -14,6 +15,7 @@ import {
   MASTERY_RECENCY_DECAY,
   MASTERY_REINFORCE_REPS,
   MASTERY_STITCH_REPS,
+  MASTERY_TIER_LABEL,
   MASTERY_TRANSITION_REPS,
   MASTERY_TUNING_CENTS,
   MASTERY_TUNING_FULL_RUN_WINDOW,
@@ -28,14 +30,18 @@ import {
   checkMasteryRep,
   computeMasteryLevelUps,
   findMasteryStepForSection,
+  hasActiveParentPins,
   hasMasteryPlanProgress,
+  isAlignedAttempt,
   isMasteryPlanStale,
   isMasteryStepUnlocked,
   masteryProgressFraction,
   masteryStepLabel,
+  pruneMasteredParentFocus,
   saveMasteryPartialReps,
   type AttemptRecord,
   type MasteryTier,
+  type ParentFocus,
   type SectionMastery,
 } from './masteryAnalysis'
 
@@ -123,6 +129,13 @@ describe('mastery constants', () => {
     expect(MASTERY_TUNING_REPS).toBe(3)
     expect(MASTERY_REINFORCE_REPS).toBe(2)
     expect(MASTERY_FULL_SONG_REPS).toBe(1)
+    expect(MASTERY_COACH_NOTE_MAX_LEN).toBe(140)
+    expect(MASTERY_TIER_LABEL).toEqual({
+      mastered: 'Mastered',
+      growing: 'Growing',
+      shaky: 'Shaky',
+      'needs-work': 'Needs work',
+    })
   })
 })
 
@@ -880,5 +893,387 @@ describe('rep gating, unlocking, advancement, staleness & level-ups', () => {
       { sectionIndex: 0, label: 'Part 1', fromTier: 'needs-work', toTier: 'shaky' },
       { sectionIndex: 1, label: 'Part 2', fromTier: 'shaky', toTier: 'mastered' },
     ])
+  })
+})
+
+describe('opposite-sign tuning habit clearing, parentFocus steering, auto-unpinning & isAlignedAttempt', () => {
+  const twinkle = BUILTIN_SONGS.find((s) => s.id === 'twinkle')!
+  const twinklePlan = buildSongPlan(twinkle)
+
+  it('clears tuningHabit to null when the latest attempt overcorrects in the opposite sign', () => {
+    // Twinkle section 0 notes 4, 5 are F#5 (E string, spot '1').
+    // With 3 runs at +30c and run 4 at -9c, weighted avgCents stays > +10c and |latestAvg| >= 8c,
+    // so only the opposite-sign check prevents reporting "tends sharp".
+    const sharpRun = withSectionMistakes(cleanResultsFor(twinkle), [4, 5], {
+      verdict: 'correct',
+      cents: 30,
+    })
+    const flatOvercorrection = withSectionMistakes(cleanResultsFor(twinkle), [4, 5], {
+      verdict: 'correct',
+      cents: -9,
+    })
+
+    const analysis = analyzeSongHistory(twinkle, twinklePlan, [
+      makeAttempt(100, sharpRun),
+      makeAttempt(200, sharpRun),
+      makeAttempt(300, sharpRun),
+      makeAttempt(400, flatOvercorrection),
+    ])
+
+    expect(analysis.sections[0].tuningHabit).toBeNull()
+    expect(analysis.sections[0].tier).toBe('mastered')
+  })
+
+  it('builds a pre-unlock parent-pinned plan with 0 full-song runs and omits 0-run baselineTiers', () => {
+    const zeroRunAnalysis = analyzeSongHistory(twinkle, twinklePlan, [])
+    expect(zeroRunAnalysis.unlocked).toBe(false)
+
+    const parentFocus: ParentFocus = {
+      pinnedSections: [{ sectionIndex: 1, strategy: 'auto' }],
+      updatedAt: 100,
+    }
+    expect(hasActiveParentPins(parentFocus)).toBe(true)
+    expect(hasActiveParentPins(undefined)).toBe(false)
+    expect(hasActiveParentPins({ pinnedSections: [], coachNote: 'Keep bow straight', updatedAt: 100 })).toBe(false)
+
+    const plan = buildMasteryPlan(twinkle, twinklePlan, zeroRunAnalysis, {
+      now: 500,
+      sourceMode: 'wait',
+      parentFocus,
+    })!
+
+    expect(plan).not.toBeNull()
+    expect(plan.isMaintenance).toBe(false)
+    expect(plan.baselineTiers).toEqual({})
+    expect(plan.steps).toEqual([
+      expect.objectContaining({
+        kind: 'isolate',
+        stageIndex: 0,
+        sectionIndex: 1,
+        groupId: 0,
+        targetSectionIndices: [1],
+        diagnosis: 'wrong-notes',
+        repsRequired: MASTERY_ISOLATE_REPS,
+        pinned: true,
+      }),
+      expect.objectContaining({
+        kind: 'stitch',
+        stageIndex: 1,
+        sectionIndex: 0,
+        groupId: 0,
+        targetSectionIndices: [1],
+        diagnosis: 'wrong-notes',
+        repsRequired: MASTERY_STITCH_REPS,
+        pinned: true,
+      }),
+      expect.objectContaining({
+        kind: 'full-song',
+        stageIndex: 2,
+        sectionIndex: 0,
+        targetSectionIndices: [1],
+        repsRequired: MASTERY_FULL_SONG_REPS,
+      }),
+    ])
+    expect(plan.steps[2].pinned).toBeUndefined()
+
+    // Completing the first full-song run from this pre-unlock plan must not celebrate bogus level-ups
+    const afterFirstRun = analyzeSongHistory(twinkle, twinklePlan, [
+      makeAttempt(600, cleanResultsFor(twinkle)),
+    ])
+    expect(computeMasteryLevelUps(plan.baselineTiers, afterFirstRun.sections)).toEqual([])
+  })
+
+  it('orders pinned sections ahead of auto-filled spots, resolves overrides & generic intonation cue, and marks shared Stage 1 pinned', () => {
+    // Twinkle sections:
+    // 0 (Part 1, notes 0..6): needs-work (3 wrong notes)
+    // 3 (Part 4, notes 21..27): mastered (clean)
+    // 4 (Part 5, notes 28..34): growing (5 wrong notes in early runs, then 3 clean runs)
+    const earlyRough = withSectionMistakes(
+      withSectionMistakes(cleanResultsFor(twinkle), [0, 1, 2], {
+        verdict: 'wrong-note',
+        played: midi(70),
+        cents: null,
+        wrongTries: [midi(70)],
+      }),
+      [28, 29, 30, 31, 32],
+      {
+        verdict: 'wrong-note',
+        played: midi(70),
+        cents: null,
+        wrongTries: [midi(70)],
+      },
+    )
+    const laterOnlyPart1Rough = withSectionMistakes(cleanResultsFor(twinkle), [0, 1, 2], {
+      verdict: 'wrong-note',
+      played: midi(70),
+      cents: null,
+      wrongTries: [midi(70)],
+    })
+
+    const analysis = analyzeSongHistory(twinkle, twinklePlan, [
+      makeAttempt(100, earlyRough),
+      makeAttempt(200, earlyRough),
+      makeAttempt(300, laterOnlyPart1Rough),
+      makeAttempt(400, laterOnlyPart1Rough),
+      makeAttempt(500, laterOnlyPart1Rough),
+    ])
+
+    expect(analysis.sections[0].tier).toBe('needs-work')
+    expect(analysis.sections[3].tier).toBe('mastered')
+    expect(analysis.sections[4].tier).toBe('growing')
+
+    // Pin Part 4 (index 3, auto -> reinforce) and Part 5 (index 4, intonation -> tuning-focus with generic cue)
+    const plan = buildMasteryPlan(twinkle, twinklePlan, analysis, {
+      now: 600,
+      sourceMode: 'wait',
+      parentFocus: {
+        pinnedSections: [
+          { sectionIndex: 3, strategy: 'auto' },
+          { sectionIndex: 4, strategy: 'intonation' },
+        ],
+        updatedAt: 550,
+      },
+    })!
+
+    expect(plan.isMaintenance).toBe(false)
+    expect(plan.steps).toEqual([
+      expect.objectContaining({
+        kind: 'reinforce',
+        stageIndex: 1,
+        sectionIndex: 1,
+        targetSectionIndices: [3],
+        pinned: true,
+      }),
+      expect.objectContaining({
+        kind: 'tuning-focus',
+        stageIndex: 0,
+        sectionIndex: 4,
+        targetSectionIndices: [4],
+        tuningCue: 'Listen carefully to pitch and ring every note cleanly',
+        pinned: true,
+      }),
+      expect.objectContaining({
+        kind: 'isolate',
+        stageIndex: 0,
+        sectionIndex: 0,
+        targetSectionIndices: [0],
+      }),
+      expect.objectContaining({
+        kind: 'stitch',
+        stageIndex: 1,
+        sectionIndex: 0,
+        targetSectionIndices: [0],
+      }),
+      expect.objectContaining({
+        kind: 'full-song',
+        stageIndex: 2,
+      }),
+    ])
+    expect(plan.steps[2].pinned).toBeUndefined()
+    expect(plan.steps[3].pinned).toBeUndefined()
+
+    // Shared Stage 1 phrase group: pinned section 0 (pinRank 0) + auto-filled section 1 (higher priority) + pinned section 4 (pinRank 1)
+    const sharedRun = withSectionMistakes(
+      withSectionMistakes(
+        withSectionMistakes(cleanResultsFor(twinkle), [0, 1], {
+          verdict: 'wrong-note',
+          played: midi(70),
+          cents: null,
+          wrongTries: [midi(70)],
+        }),
+        [7, 8, 9, 10],
+        {
+          verdict: 'wrong-note',
+          played: midi(70),
+          cents: null,
+          wrongTries: [midi(70)],
+        },
+      ),
+      [28, 29],
+      {
+        verdict: 'wrong-note',
+        played: midi(70),
+        cents: null,
+        wrongTries: [midi(70)],
+      },
+    )
+    const sharedAnalysis = analyzeSongHistory(twinkle, twinklePlan, [
+      makeAttempt(100, sharedRun),
+      makeAttempt(200, sharedRun),
+    ])
+    const sharedPlan = buildMasteryPlan(twinkle, twinklePlan, sharedAnalysis, {
+      now: 300,
+      sourceMode: 'wait',
+      parentFocus: {
+        pinnedSections: [
+          { sectionIndex: 0, strategy: 'wrong-notes' },
+          { sectionIndex: 4, strategy: 'intonation' },
+        ],
+        updatedAt: 250,
+      },
+    })!
+
+    // Group 0 (sections 0 & 1) sorts at section 0's pinRank (0), ahead of section 4's pinRank (1)
+    expect(
+      sharedPlan.steps.map((s) => ({
+        kind: s.kind,
+        stageIndex: s.stageIndex,
+        sectionIndex: s.sectionIndex,
+        targetSectionIndices: s.targetSectionIndices,
+        pinned: s.pinned,
+      })),
+    ).toEqual([
+      { kind: 'isolate', stageIndex: 0, sectionIndex: 0, targetSectionIndices: [0], pinned: true },
+      { kind: 'isolate', stageIndex: 0, sectionIndex: 1, targetSectionIndices: [1], pinned: undefined },
+      { kind: 'stitch', stageIndex: 1, sectionIndex: 0, targetSectionIndices: [0, 1], pinned: true },
+      { kind: 'tuning-focus', stageIndex: 0, sectionIndex: 4, targetSectionIndices: [4], pinned: true },
+      { kind: 'full-song', stageIndex: 2, sectionIndex: 0, targetSectionIndices: [0, 1, 4], pinned: undefined },
+    ])
+  })
+
+  it('falls back transition override to wrong-notes on 2-stage songs and deduplicates/caps pins at 3', () => {
+    const shortSong = songFromSpec('A4:q A4:q E5:q E5:q | F#5:q F#5:q E5:h | D5:q D5:q C#5:q C#5:q | B4:q B4:q A4:h')
+    const shortPlan = buildSongPlan(shortSong)
+    expect(shortPlan.stages).toHaveLength(2)
+
+    const shortAnalysis = analyzeSongHistory(shortSong, shortPlan, [])
+    const twoStagePlan = buildMasteryPlan(shortSong, shortPlan, shortAnalysis, {
+      now: 200,
+      sourceMode: 'wait',
+      parentFocus: {
+        pinnedSections: [{ sectionIndex: 0, strategy: 'transition' }],
+        updatedAt: 100,
+      },
+    })!
+
+    expect(twoStagePlan.steps).toEqual([
+      expect.objectContaining({
+        kind: 'isolate',
+        stageIndex: 0,
+        sectionIndex: 0,
+        diagnosis: 'wrong-notes',
+        repsRequired: MASTERY_ISOLATE_REPS,
+        pinned: true,
+      }),
+      expect.objectContaining({
+        kind: 'full-song',
+        stageIndex: 1,
+        sectionIndex: 0,
+      }),
+    ])
+
+    // Deduplication and max-3 capping
+    const zeroTwinkle = analyzeSongHistory(twinkle, twinklePlan, [])
+    const cappedPlan = buildMasteryPlan(twinkle, twinklePlan, zeroTwinkle, {
+      now: 300,
+      sourceMode: 'wait',
+      parentFocus: {
+        pinnedSections: [
+          { sectionIndex: 99, strategy: 'wrong-notes' }, // out of range
+          { sectionIndex: 4, strategy: 'intonation' },
+          { sectionIndex: 4, strategy: 'reinforce' }, // duplicate
+          { sectionIndex: 2, strategy: 'intonation' },
+          { sectionIndex: 0, strategy: 'intonation' },
+          { sectionIndex: 5, strategy: 'intonation' }, // 4th valid -> dropped
+        ],
+        updatedAt: 200,
+      },
+    })!
+
+    const drills = cappedPlan.steps.filter((s) => s.kind !== 'full-song')
+    expect(drills).toHaveLength(MASTERY_MAX_PRIORITY_SPOTS)
+    expect(drills.map((s) => s.sectionIndex)).toEqual([4, 2, 0])
+  })
+
+  it('pruneMasteredParentFocus respects unlock state, unpins mastered sections, and preserves coachNote', () => {
+    const lockedAnalysis = analyzeSongHistory(twinkle, twinklePlan, [
+      makeAttempt(100, cleanResultsFor(twinkle)),
+    ])
+    expect(lockedAnalysis.unlocked).toBe(false)
+
+    const initialFocus: ParentFocus = {
+      pinnedSections: [
+        { sectionIndex: 0, strategy: 'auto' },
+        { sectionIndex: 1, strategy: 'wrong-notes' },
+      ],
+      coachNote: 'Keep curved pinky',
+      updatedAt: 100,
+    }
+
+    // Locked -> unchanged
+    expect(pruneMasteredParentFocus(initialFocus, lockedAnalysis, 500)).toEqual({
+      parentFocus: initialFocus,
+      unpinnedSections: [],
+    })
+
+    // Unlocked where section 0 is mastered and section 1 is needs-work
+    const partialRough = withSectionMistakes(cleanResultsFor(twinkle), [7, 8, 9], {
+      verdict: 'wrong-note',
+      played: midi(70),
+      cents: null,
+      wrongTries: [midi(70)],
+    })
+    const partialAnalysis = analyzeSongHistory(twinkle, twinklePlan, [
+      makeAttempt(100, partialRough),
+      makeAttempt(200, partialRough),
+    ])
+    expect(partialAnalysis.sections[0].tier).toBe('mastered')
+    expect(partialAnalysis.sections[1].tier).toBe('needs-work')
+
+    expect(pruneMasteredParentFocus(initialFocus, partialAnalysis, 600)).toEqual({
+      parentFocus: {
+        pinnedSections: [{ sectionIndex: 1, strategy: 'wrong-notes' }],
+        coachNote: 'Keep curved pinky',
+        updatedAt: 600,
+      },
+      unpinnedSections: [0],
+    })
+
+    // All sections mastered with coachNote -> preserves coachNote with empty pinnedSections
+    const allCleanAnalysis = analyzeSongHistory(twinkle, twinklePlan, [
+      makeAttempt(100, cleanResultsFor(twinkle)),
+      makeAttempt(200, cleanResultsFor(twinkle)),
+    ])
+    expect(pruneMasteredParentFocus(initialFocus, allCleanAnalysis, 700)).toEqual({
+      parentFocus: {
+        pinnedSections: [],
+        coachNote: 'Keep curved pinky',
+        updatedAt: 700,
+      },
+      unpinnedSections: [0, 1],
+    })
+
+    // All sections mastered without coachNote -> returns undefined
+    const noNoteFocus: ParentFocus = {
+      pinnedSections: [{ sectionIndex: 0, strategy: 'auto' }],
+      updatedAt: 100,
+    }
+    expect(pruneMasteredParentFocus(noNoteFocus, allCleanAnalysis, 800)).toEqual({
+      parentFocus: undefined,
+      unpinnedSections: [0],
+    })
+  })
+
+  it('isAlignedAttempt validates NoteResult indices and expected MIDIs against playableNotes(song)', () => {
+    const valid = makeAttempt(100, cleanResultsFor(twinkle))
+    expect(isAlignedAttempt(twinkle, valid)).toBe(true)
+
+    const partialValid = makeAttempt(100, cleanResultsFor(twinkle, 0, 7), { measures: [0, 1] })
+    expect(isAlignedAttempt(twinkle, partialValid)).toBe(true)
+
+    const empty = makeAttempt(100, [])
+    expect(isAlignedAttempt(twinkle, empty)).toBe(false)
+
+    const mismatchedMidi = makeAttempt(
+      100,
+      cleanResultsFor(twinkle).map((r, i) => (i === 2 ? { ...r, expected: midi(r.expected + 1) } : r)),
+    )
+    expect(isAlignedAttempt(twinkle, mismatchedMidi)).toBe(false)
+
+    const outOfBounds = makeAttempt(100, [
+      ...cleanResultsFor(twinkle, 0, 3),
+      makeNoteResult(999, { expected: midi(69) }),
+    ])
+    expect(isAlignedAttempt(twinkle, outOfBounds)).toBe(false)
   })
 })
